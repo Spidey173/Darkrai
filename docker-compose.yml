@@ -53,7 +53,7 @@ services:
       EXECUTE_INLINE: "false"
       SECRET_KEY: "darkrai-dev-secret-key-32bytes-for-development"
       ENCRYPTION_KEY: "DgMHhFBzYTgCBS_Y9pSwCl5_ObmQUmD1i528mpYdPTQ="
-      GITHUB_WEBHOOK_SECRET: "darkrai_webhook_sec_8f9c1b2e3d4a5f60718293a4b5c6d7e8"
+      GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:-darkrai_dev_global_webhook_secret_placeholder}
       WEBHOOK_BASE_URL: "http://localhost:8000"
       FRONTEND_URL: "http://localhost:3000"
     healthcheck:
@@ -82,7 +82,7 @@ services:
       EXECUTE_INLINE: "false"
       SECRET_KEY: "darkrai-dev-secret-key-32bytes-for-development"
       ENCRYPTION_KEY: "DgMHhFBzYTgCBS_Y9pSwCl5_ObmQUmD1i528mpYdPTQ="
-      GITHUB_WEBHOOK_SECRET: "darkrai_webhook_sec_8f9c1b2e3d4a5f60718293a4b5c6d7e8"
+      GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:-darkrai_dev_global_webhook_secret_placeholder}
       WEBHOOK_BASE_URL: "http://localhost:8000"
 
 volumes:
