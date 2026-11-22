@@ -203,51 +203,54 @@ async def test_webhook_successful_ingestion_and_deduplication(client: AsyncClien
     assert response_dup.json()["detail"] == "Webhook event delivery duplicate, skipped processing."
 
 @pytest.mark.asyncio
-async def test_webhook_path_param_and_header_secret_resolution(client: AsyncClient, db_session: AsyncSession):
-    user = User(
-        github_user_id=777888,
-        github_username="pathuser",
-        github_access_token_encrypted=encrypt_token("mock_token_path")
-    )
-    db_session.add(user)
-    await db_session.flush()
-
-    repo = Repository(
-        user_id=user.id,
-        github_repo_id=999888,
-        name="custom-secret-repo",
-        owner="pathuser",
-        full_name="pathuser/custom-secret-repo",
-        is_active=True,
-        webhook_secret_encrypted=encrypt_token("per_repo_custom_secret"),
-        webhook_id=33333
-    )
-    db_session.add(repo)
-    await db_session.commit()
-
+async def test_webhook_secret_header_cannot_bypass_global_hmac(client: AsyncClient, db_session: AsyncSession):
+    """Verifies that attacker-supplied X-Webhook-Secret or X-Repository-Id headers are ignored."""
     payload = {
         "action": "opened",
-        "issue": {"number": 1, "title": "Path test"},
-        "repository": {"full_name": "pathuser/custom-secret-repo"}
+        "issue": {"number": 1, "title": "Bypass attempt"},
+        "repository": {"full_name": "test/repo"}
     }
     raw_bytes = json.dumps(payload).encode("utf-8")
-    sig = compute_signature(raw_bytes, "per_repo_custom_secret")
+    attacker_secret = "attacker_chosen_secret"
+    attacker_sig = compute_signature(raw_bytes, attacker_secret)
 
-    # Temporarily unset global secret to verify path parameter resolution
+    # Attacker tries to supply their own secret in header
+    response = await client.post(
+        "/api/v1/webhooks/github",
+        content=raw_bytes,
+        headers={
+            "Content-Type": "application/json",
+            "X-GitHub-Event": "issues",
+            "X-GitHub-Delivery": str(uuid.uuid4()),
+            "X-Hub-Signature-256": attacker_sig,
+            "X-Webhook-Secret": attacker_secret,
+            "X-Repository-Id": "12345"
+        }
+    )
+    # Must reject with 401: global secret did not match
+    assert response.status_code == 401
+    assert "HMAC signature verification failed" in response.json()["detail"]
+
+@pytest.mark.asyncio
+async def test_webhook_unconfigured_secret_returns_500_before_db(client: AsyncClient):
+    """Verifies that missing server GITHUB_WEBHOOK_SECRET returns 500 without hitting DB."""
     orig_secret = settings.GITHUB_WEBHOOK_SECRET
     settings.GITHUB_WEBHOOK_SECRET = ""
     try:
-        response = await client.post(
-            f"/api/v1/webhooks/github/{repo.id}",
-            content=raw_bytes,
-            headers={
-                "Content-Type": "application/json",
-                "X-GitHub-Event": "issues",
-                "X-GitHub-Delivery": str(uuid.uuid4()),
-                "X-Hub-Signature-256": sig
-            }
-        )
-        assert response.status_code == 202
+        with patch("sqlalchemy.ext.asyncio.AsyncSession.execute") as mock_db_execute:
+            response = await client.post(
+                "/api/v1/webhooks/github",
+                content=b'{"action": "opened"}',
+                headers={
+                    "Content-Type": "application/json",
+                    "X-GitHub-Event": "issues",
+                    "X-GitHub-Delivery": str(uuid.uuid4()),
+                    "X-Hub-Signature-256": "sha256=12345"
+                }
+            )
+            assert response.status_code == 500
+            assert "Webhook signing secret not configured" in response.json()["detail"]
+            mock_db_execute.assert_not_called()
     finally:
         settings.GITHUB_WEBHOOK_SECRET = orig_secret
 
