@@ -605,3 +605,254 @@ async def test_concurrent_duplicate_deliveries_no_500_and_single_row(client: Asy
     )).scalars().all()
     assert len(events) == 1
 
+@pytest.mark.asyncio
+async def test_redis_push_failure_recovers_via_db_recovery_scanner(client: AsyncClient, db_session: AsyncSession):
+    """
+    Simulates Redis push failing right after DB commit in webhook ingestion.
+    Asserts HTTP 202 is returned (event is durable in DB), status is 'pending',
+    and the recovery scanner eventually processes the stranded event.
+    """
+    import hmac
+    from unittest.mock import patch
+    from backend.app.core.config import settings
+    from backend.app.services.queue import event_queue
+
+    user = User(
+        github_user_id=112211,
+        github_username="failuser",
+        github_access_token_encrypted=encrypt_token("gh_token_fail")
+    )
+    db_session.add(user)
+    await db_session.flush()
+
+    repo = Repository(
+        user_id=user.id,
+        github_repo_id=998877,
+        name="fail-repo",
+        owner="failuser",
+        full_name="failuser/fail-repo",
+        is_active=True
+    )
+    db_session.add(repo)
+    await db_session.commit()
+
+    delivery_id = str(uuid.uuid4())
+    payload = {
+        "action": "opened",
+        "issue": {"number": 15, "title": "Redis fail test", "body": "Body test"},
+        "repository": {"full_name": "failuser/fail-repo"}
+    }
+    raw_bytes = json.dumps(payload).encode("utf-8")
+    sig = f"sha256={hmac.new(settings.GITHUB_WEBHOOK_SECRET.encode(), raw_bytes, hashlib.sha256).hexdigest()}"
+
+    headers = {
+        "Content-Type": "application/json",
+        "X-GitHub-Event": "issues",
+        "X-GitHub-Delivery": delivery_id,
+        "X-Hub-Signature-256": sig
+    }
+
+    # Simulate Redis enqueue failing with connection error
+    with patch.object(event_queue, "enqueue", side_effect=RuntimeError("Redis connection dropped")):
+        response = await client.post("/api/v1/webhooks/github", content=raw_bytes, headers=headers)
+        assert response.status_code == 202
+
+    # Verify event was persisted to DB with status 'pending'
+    parsed_del_id = uuid.UUID(delivery_id)
+    evt = (await db_session.execute(
+        select(WebhookEvent).where(WebhookEvent.delivery_id == parsed_del_id)
+    )).scalar_one_or_none()
+    assert evt is not None
+    assert evt.status == "pending"
+
+    # Backdate created_at to 10 seconds ago so it falls before pending_cutoff (5s)
+    evt.created_at = datetime.now(timezone.utc) - timedelta(seconds=10)
+    await db_session.commit()
+
+    # Run recovery scanner
+    recovered = await event_queue.recover_stranded_events(stale_seconds=300)
+    assert recovered >= 1
+
+    # Verify event has transitioned to completed
+    await db_session.refresh(evt)
+    assert evt.status == "completed"
+
+@pytest.mark.asyncio
+async def test_backpressure_max_queue_depth_sheds_live_enqueue(client: AsyncClient, db_session: AsyncSession):
+    """
+    Verifies that when queue depth exceeds MAX_QUEUE_DEPTH, webhook ingestion
+    persists the event to DB but sheds live enqueue, returning queue_backend='db_backpressure'.
+    """
+    import hmac
+    from unittest.mock import patch
+    from backend.app.core.config import settings
+    from backend.app.services.queue import event_queue
+
+    user = User(
+        github_user_id=223344,
+        github_username="backpressureuser",
+        github_access_token_encrypted=encrypt_token("gh_token_bp")
+    )
+    db_session.add(user)
+    await db_session.flush()
+
+    repo = Repository(
+        user_id=user.id,
+        github_repo_id=556677,
+        name="bp-repo",
+        owner="backpressureuser",
+        full_name="backpressureuser/bp-repo",
+        is_active=True
+    )
+    db_session.add(repo)
+    await db_session.commit()
+
+    delivery_id = str(uuid.uuid4())
+    payload = {
+        "action": "opened",
+        "issue": {"number": 20, "title": "Backpressure test"},
+        "repository": {"full_name": "backpressureuser/bp-repo"}
+    }
+    raw_bytes = json.dumps(payload).encode("utf-8")
+    sig = f"sha256={hmac.new(settings.GITHUB_WEBHOOK_SECRET.encode(), raw_bytes, hashlib.sha256).hexdigest()}"
+
+    headers = {
+        "Content-Type": "application/json",
+        "X-GitHub-Event": "issues",
+        "X-GitHub-Delivery": delivery_id,
+        "X-Hub-Signature-256": sig
+    }
+
+    # Mock queue depth exceeding MAX_QUEUE_DEPTH
+    with patch.object(event_queue, "get_queue_depth", return_value=settings.MAX_QUEUE_DEPTH + 50):
+        response = await client.post("/api/v1/webhooks/github", content=raw_bytes, headers=headers)
+        assert response.status_code == 202
+        assert response.json()["queue_backend"] == "db_backpressure"
+
+    # Confirm event is safely persisted in DB with status 'pending'
+    parsed_del_id = uuid.UUID(delivery_id)
+    evt = (await db_session.execute(
+        select(WebhookEvent).where(WebhookEvent.delivery_id == parsed_del_id)
+    )).scalar_one_or_none()
+    assert evt is not None
+    assert evt.status == "pending"
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_worker_crash_sigkill_reclaimed_by_recovery_scanner(db_session: AsyncSession):
+    """
+    Integration crash test:
+    Starts a worker in a subprocess, simulates a worker dying mid-processing via SIGKILL,
+    waits for lease expiration, and asserts that another recovery worker reclaims and completes the event.
+    """
+    import os
+    import subprocess
+    import signal
+    import sys
+    import tempfile
+    from pathlib import Path
+    from backend.app.core.config import settings
+    from backend.app.services.queue import event_queue
+
+    user = User(
+        github_user_id=334455,
+        github_username="crashuser",
+        github_access_token_encrypted=encrypt_token("gh_token_crash")
+    )
+    db_session.add(user)
+    await db_session.flush()
+
+    repo = Repository(
+        user_id=user.id,
+        github_repo_id=667788,
+        name="crash-repo",
+        owner="crashuser",
+        full_name="crashuser/crash-repo",
+        is_active=True
+    )
+    db_session.add(repo)
+    await db_session.flush()
+
+    evt = WebhookEvent(
+        repository_id=repo.id,
+        delivery_id=uuid.uuid4(),
+        event_type="issues",
+        action="opened",
+        payload={"issue": {"number": 1, "title": "Crash job"}, "repository": {"full_name": repo.full_name}},
+        status="pending",
+        retry_count=0
+    )
+    db_session.add(evt)
+    await db_session.commit()
+
+    sync_flag = Path(tempfile.gettempdir()) / f"darkrai_worker_started_{uuid.uuid4().hex[:8]}"
+
+    # Helper script that claims the event, sets short lease (1.5s), creates sync flag, and sleeps
+    subproc_code = f"""
+import asyncio, sys, time, uuid
+from pathlib import Path
+from datetime import datetime, timezone, timedelta
+from backend.app.db.session import async_session_maker
+from backend.app.models.event import WebhookEvent
+from sqlalchemy import update
+
+async def run():
+    async with async_session_maker() as session:
+        now = datetime.now(timezone.utc)
+        stmt = (
+            update(WebhookEvent)
+            .where(WebhookEvent.id == uuid.UUID('{str(evt.id)}'))
+            .values(
+                status='processing',
+                worker_id='crash-victim-proc',
+                lease_expires_at=now + timedelta(seconds=1.5),
+                updated_at=now
+            )
+        )
+        await session.execute(stmt)
+        await session.commit()
+    Path('{str(sync_flag)}').write_text('claimed')
+    time.sleep(30)
+
+asyncio.run(run())
+"""
+
+    proc_env = {
+        **os.environ,
+        "DATABASE_URL": str(settings.DATABASE_URL),
+        "APP_ENV": "testing",
+        "GITHUB_WEBHOOK_SECRET": "darkrai_test_global_secret",
+        "PYTHONPATH": f"{str(Path(__file__).resolve().parent.parent.parent.parent)}:{os.environ.get('PYTHONPATH', '')}"
+    }
+
+    proc = subprocess.Popen([sys.executable, "-c", subproc_code], env=proc_env, stderr=subprocess.PIPE)
+    try:
+        # Wait until subprocess claims event
+        for _ in range(50):
+            if sync_flag.exists():
+                break
+            if proc.poll() is not None:
+                _, err = proc.communicate()
+                raise RuntimeError(f"Subprocess terminated unexpectedly: {err.decode()}")
+            await asyncio.sleep(0.1)
+        assert sync_flag.exists(), "Subprocess failed to claim event"
+
+        # SIGKILL the worker process mid-processing
+        proc.send_signal(signal.SIGKILL)
+        proc.wait()
+
+        # Wait for lease to expire (1.5s lease)
+        await asyncio.sleep(2.0)
+
+        # Recovery scanner must detect expired lease and recover event
+        recovered = await event_queue.recover_stranded_events(stale_seconds=1)
+        assert recovered >= 1
+
+        await db_session.refresh(evt)
+        assert evt.status == "completed"
+    finally:
+        sync_flag.unlink(missing_ok=True)
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+

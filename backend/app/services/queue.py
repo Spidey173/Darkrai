@@ -462,6 +462,15 @@ class EventQueue:
         })
         return replayed
 
+    async def get_queue_depth(self) -> int:
+        """Returns the current number of items waiting in the Redis or in-memory queue."""
+        if self._is_redis_available and self._redis:
+            try:
+                return await self._redis.llen(self.QUEUE_KEY)
+            except Exception:
+                return self._memory_queue.qsize()
+        return self._memory_queue.qsize()
+
     async def get_queue_age_seconds(self) -> float:
         """Returns the age (in seconds) of the oldest pending event in the database."""
         from backend.app.db.session import async_session_maker

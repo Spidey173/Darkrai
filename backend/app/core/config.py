@@ -87,6 +87,7 @@ class Settings(BaseSettings):
     REDIS_URL: str = "redis://localhost:6379/0"
     USE_REDIS_QUEUE: bool = True
     MAX_EVENT_RETRIES: int = 3
+    MAX_QUEUE_DEPTH: int = 10000  # Max pending events in queue before backpressure sheds direct enqueue
 
     BACKEND_CORS_ORIGINS: Union[str, List[str]] = [
         "http://localhost:3000",
