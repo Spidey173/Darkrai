@@ -1,11 +1,14 @@
+import json
 import hmac
 import hashlib
 import uuid
+from unittest.mock import patch
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.app.core.config import settings
 from backend.app.models.user import User
 from backend.app.models.repository import Repository
 from backend.app.models.rule import Rule
@@ -34,13 +37,16 @@ async def test_webhook_unconnected_repository(client: AsyncClient):
             "full_name": "nonexistent/repo"
         }
     }
+    raw_payload_bytes = json.dumps(payload).encode("utf-8")
+    sig = compute_signature(raw_payload_bytes, settings.GITHUB_WEBHOOK_SECRET)
     response = await client.post(
         "/api/v1/webhooks/github",
-        json=payload,
+        content=raw_payload_bytes,
         headers={
+            "Content-Type": "application/json",
             "X-GitHub-Event": "issues",
             "X-GitHub-Delivery": str(uuid.uuid4()),
-            "X-Hub-Signature-256": "sha256=some_sig"
+            "X-Hub-Signature-256": sig
         }
     )
     assert response.status_code == 404
@@ -94,6 +100,30 @@ async def test_webhook_unauthorized_signature(client: AsyncClient, db_session: A
     assert "signature verification failed" in response.json()["detail"]
 
 @pytest.mark.asyncio
+async def test_bad_signature_never_triggers_db_or_json_parse(client: AsyncClient):
+    """Verifies that an invalid HMAC signature fails BEFORE json.loads or any DB query."""
+    malformed_body = b"NOT_VALID_JSON_{{[["
+    
+    with patch("backend.app.api.v1.endpoints.webhooks.json.loads") as mock_json_loads, \
+         patch("sqlalchemy.ext.asyncio.AsyncSession.execute") as mock_db_execute:
+        
+        response = await client.post(
+            "/api/v1/webhooks/github",
+            content=malformed_body,
+            headers={
+                "Content-Type": "application/json",
+                "X-GitHub-Event": "issues",
+                "X-GitHub-Delivery": str(uuid.uuid4()),
+                "X-Hub-Signature-256": "sha256=0000000000000000000000000000000000000000000000000000000000000000"
+            }
+        )
+        assert response.status_code == 401
+        assert "HMAC signature verification failed" in response.text
+        # Crucial assertions: neither json.loads nor DB execute was ever invoked!
+        mock_json_loads.assert_not_called()
+        mock_db_execute.assert_not_called()
+
+@pytest.mark.asyncio
 async def test_webhook_successful_ingestion_and_deduplication(client: AsyncClient, db_session: AsyncSession):
     # Setup mock User and Repository
     user = User(
@@ -129,9 +159,8 @@ async def test_webhook_successful_ingestion_and_deduplication(client: AsyncClien
         }
     }
     
-    import json
     raw_payload_bytes = json.dumps(payload).encode("utf-8")
-    sig = compute_signature(raw_payload_bytes, "my_webhook_secret")
+    sig = compute_signature(raw_payload_bytes, settings.GITHUB_WEBHOOK_SECRET)
     delivery_id = str(uuid.uuid4())
 
     # Send correct webhook
@@ -172,6 +201,55 @@ async def test_webhook_successful_ingestion_and_deduplication(client: AsyncClien
     )
     assert response_dup.status_code == 200
     assert response_dup.json()["detail"] == "Webhook event delivery duplicate, skipped processing."
+
+@pytest.mark.asyncio
+async def test_webhook_path_param_and_header_secret_resolution(client: AsyncClient, db_session: AsyncSession):
+    user = User(
+        github_user_id=777888,
+        github_username="pathuser",
+        github_access_token_encrypted=encrypt_token("mock_token_path")
+    )
+    db_session.add(user)
+    await db_session.flush()
+
+    repo = Repository(
+        user_id=user.id,
+        github_repo_id=999888,
+        name="custom-secret-repo",
+        owner="pathuser",
+        full_name="pathuser/custom-secret-repo",
+        is_active=True,
+        webhook_secret_encrypted=encrypt_token("per_repo_custom_secret"),
+        webhook_id=33333
+    )
+    db_session.add(repo)
+    await db_session.commit()
+
+    payload = {
+        "action": "opened",
+        "issue": {"number": 1, "title": "Path test"},
+        "repository": {"full_name": "pathuser/custom-secret-repo"}
+    }
+    raw_bytes = json.dumps(payload).encode("utf-8")
+    sig = compute_signature(raw_bytes, "per_repo_custom_secret")
+
+    # Temporarily unset global secret to verify path parameter resolution
+    orig_secret = settings.GITHUB_WEBHOOK_SECRET
+    settings.GITHUB_WEBHOOK_SECRET = ""
+    try:
+        response = await client.post(
+            f"/api/v1/webhooks/github/{repo.id}",
+            content=raw_bytes,
+            headers={
+                "Content-Type": "application/json",
+                "X-GitHub-Event": "issues",
+                "X-GitHub-Delivery": str(uuid.uuid4()),
+                "X-Hub-Signature-256": sig
+            }
+        )
+        assert response.status_code == 202
+    finally:
+        settings.GITHUB_WEBHOOK_SECRET = orig_secret
 
 @pytest.mark.asyncio
 async def test_webhook_missing_required_headers(client: AsyncClient):

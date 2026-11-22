@@ -28,12 +28,17 @@ except AttributeError:
         HTTP_413_PAYLOAD_TOO_LARGE = 413
 
 @router.post("/github", status_code=status.HTTP_202_ACCEPTED)
+@router.post("/github/{repo_identifier:path}", status_code=status.HTTP_202_ACCEPTED)
 async def github_webhook_receiver(
     request: Request,
     response: Response,
+    repo_identifier: str = None,
     x_github_event: str = Header(...),
     x_github_delivery: str = Header(...),
     x_hub_signature_256: str = Header(...),
+    x_webhook_secret: str = Header(None, alias="X-Webhook-Secret"),
+    x_repository_id: str = Header(None, alias="X-Repository-Id"),
+    x_github_hook_target_id: str = Header(None, alias="X-GitHub-Hook-Installation-Target-ID"),
     db: AsyncSession = Depends(get_db)
 ) -> dict:
     # 1. Enforce payload size limits while streaming body chunks to prevent memory buffering / OOM attacks
@@ -67,7 +72,70 @@ async def github_webhook_receiver(
             detail="Missing required GitHub webhook headers."
         )
 
-    # 3. Parse and validate JSON structure
+    # 3. Resolve webhook signing secret WITHOUT parsing JSON body
+    target_secret = None
+    resolved_repo = None
+
+    if x_webhook_secret and x_webhook_secret.strip():
+        target_secret = x_webhook_secret.strip()
+    elif settings.GITHUB_WEBHOOK_SECRET and settings.GITHUB_WEBHOOK_SECRET.strip():
+        target_secret = settings.GITHUB_WEBHOOK_SECRET.strip()
+    else:
+        # Check header, path parameter, or query parameter for repository identification
+        repo_ref = (
+            repo_identifier
+            or x_repository_id
+            or x_github_hook_target_id
+            or request.query_params.get("repo_id")
+            or request.query_params.get("repo")
+        )
+        if repo_ref:
+            repo_stmt = select(Repository).options(
+                joinedload(Repository.user), selectinload(Repository.rules)
+            )
+            try:
+                repo_uuid = _uuid_module.UUID(str(repo_ref))
+                repo_stmt = repo_stmt.where(Repository.id == repo_uuid)
+            except ValueError:
+                try:
+                    gh_id = int(repo_ref)
+                    repo_stmt = repo_stmt.where(
+                        (Repository.github_repo_id == gh_id) | (Repository.full_name == str(repo_ref))
+                    )
+                except ValueError:
+                    repo_stmt = repo_stmt.where(Repository.full_name == str(repo_ref))
+            result = await db.execute(repo_stmt)
+            resolved_repo = result.scalar_one_or_none()
+            if resolved_repo and resolved_repo.webhook_secret_encrypted:
+                target_secret = decrypt_token(resolved_repo.webhook_secret_encrypted)
+
+    if not target_secret:
+        repo_ref = (
+            repo_identifier
+            or x_repository_id
+            or x_github_hook_target_id
+            or request.query_params.get("repo_id")
+            or request.query_params.get("repo")
+        )
+        if repo_ref and not resolved_repo:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Repository not connected to database."
+            )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Webhook signing secret not configured."
+        )
+
+    # 4. Raw body HMAC signature verification FIRST - before any JSON parsing
+    if not verify_signature(body, x_hub_signature_256, target_secret):
+        logger.warning("Webhook HMAC signature verification failed.")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="HMAC signature verification failed."
+        )
+
+    # 5. Parse and validate JSON structure ONLY AFTER signature is verified
     try:
         payload = json.loads(body.decode("utf-8"))
     except (json.JSONDecodeError, UnicodeDecodeError):
@@ -76,48 +144,38 @@ async def github_webhook_receiver(
     if not isinstance(payload, dict):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid JSON: expected an object.")
 
-    repo_data = payload.get("repository")
-    if not isinstance(repo_data, dict):
-        logger.warning("Received webhook event '%s' missing repository metadata.", x_github_delivery)
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, 
-            detail="Missing repository metadata in payload."
-        )
+    # 6. Resolve connected repository record if not already resolved
+    if not resolved_repo:
+        repo_data = payload.get("repository")
+        if not isinstance(repo_data, dict):
+            logger.warning("Received webhook event '%s' missing repository metadata.", x_github_delivery)
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Missing repository metadata in payload."
+            )
 
-    repo_name = repo_data.get("full_name")
-    if not repo_name or not isinstance(repo_name, str):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Missing repository full_name in payload."
-        )
+        repo_name = repo_data.get("full_name")
+        if not repo_name or not isinstance(repo_name, str):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Missing repository full_name in payload."
+            )
 
-    # 4. Resolve connected repository record
-    result = await db.execute(
-        select(Repository)
-        .options(joinedload(Repository.user), selectinload(Repository.rules))
-        .where(Repository.full_name == repo_name)
-    )
-    repo = result.scalar_one_or_none()
-    if not repo:
-        logger.warning("Received event for unconnected repository '%s'.", repo_name)
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND, 
-            detail="Repository not connected to database."
+        result = await db.execute(
+            select(Repository)
+            .options(joinedload(Repository.user), selectinload(Repository.rules))
+            .where(Repository.full_name == repo_name)
         )
+        resolved_repo = result.scalar_one_or_none()
+        if not resolved_repo:
+            logger.warning("Received event for unconnected repository '%s'.", repo_name)
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Repository not connected to database."
+            )
 
-    # 5. Raw body HMAC signature verification
-    webhook_secret = decrypt_token(repo.webhook_secret_encrypted)
-    if not verify_signature(body, x_hub_signature_256, webhook_secret):
-        logger.warning("Webhook signature verification failed for repo: %s", repo_name)
-        await stream_broker.broadcast("webhook:auth_failed", {
-            "delivery_id": x_github_delivery,
-            "repo": repo_name,
-            "event_type": x_github_event
-        }, level="WARNING", user_id=str(repo.user_id))
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED, 
-            detail="HMAC signature verification failed."
-        )
+    repo = resolved_repo
+    repo_name = repo.full_name
 
     # 6. Delivery deduplication
     try:

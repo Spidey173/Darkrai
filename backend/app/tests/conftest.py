@@ -23,6 +23,7 @@ if os.path.exists(test_db_path):
 
 os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{test_db_path}"
 os.environ["APP_ENV"] = "testing"
+os.environ["GITHUB_WEBHOOK_SECRET"] = "darkrai_test_global_secret"
 
 from backend.app.main import app
 from backend.app.api.deps import get_db
@@ -32,6 +33,7 @@ import backend.app.db.session as db_session_module
 
 # Point settings and global session maker to test database
 settings.DATABASE_URL = f"sqlite+aiosqlite:///{test_db_path}"
+settings.GITHUB_WEBHOOK_SECRET = "darkrai_test_global_secret"
 test_engine = create_async_engine(settings.DATABASE_URL, echo=False)
 test_session_maker = async_sessionmaker(
     bind=test_engine,
