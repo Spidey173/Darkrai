@@ -88,6 +88,7 @@ class Settings(BaseSettings):
     USE_REDIS_QUEUE: bool = True
     MAX_EVENT_RETRIES: int = 3
     MAX_QUEUE_DEPTH: int = 10000  # Max pending events in queue before backpressure sheds direct enqueue
+    RECOVERY_SCAN_BATCH_SIZE: int = 100  # Batch size of stranded events claimed per scan cycle
 
     BACKEND_CORS_ORIGINS: Union[str, List[str]] = [
         "http://localhost:3000",

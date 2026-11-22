@@ -4,7 +4,7 @@ services:
     container_name: darkrai-postgres
     restart: unless-stopped
     ports:
-      - "5432:5432"
+      - "5433:5432"
     environment:
       POSTGRES_USER: darkrai
       POSTGRES_PASSWORD: darkrai_dev_password
@@ -23,7 +23,7 @@ services:
     restart: unless-stopped
     command: ["redis-server", "--appendonly", "yes"]
     ports:
-      - "6379:6379"
+      - "6380:6379"
     volumes:
       - redis_data:/data
     healthcheck:
@@ -84,6 +84,8 @@ services:
       ENCRYPTION_KEY: "DgMHhFBzYTgCBS_Y9pSwCl5_ObmQUmD1i528mpYdPTQ="
       GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:-darkrai_dev_global_webhook_secret_placeholder}
       WEBHOOK_BASE_URL: "http://localhost:8000"
+    healthcheck:
+      disable: true
 
 volumes:
   postgres_data:

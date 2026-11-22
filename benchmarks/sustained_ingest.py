@@ -232,6 +232,43 @@ async def run_sustained_stage(
     }
 
 
+async def ensure_repo_seeded(repo_full_name: str) -> None:
+    """Ensures repository exists in active database so benchmark webhooks are accepted."""
+    try:
+        from backend.app.db.session import async_session_maker
+        from backend.app.models.user import User
+        from backend.app.models.repository import Repository
+        from backend.app.services.encryption import encrypt_token
+        from sqlalchemy import select
+
+        async with async_session_maker() as session:
+            existing = (await session.execute(
+                select(Repository).where(Repository.full_name == repo_full_name, Repository.is_active == True)
+            )).scalar_one_or_none()
+            if not existing:
+                owner, name = repo_full_name.split("/", 1) if "/" in repo_full_name else ("benchowner", repo_full_name)
+                user = User(
+                    github_user_id=888899,
+                    github_username=owner,
+                    github_access_token_encrypted=encrypt_token("ghp_bench_placeholder_token")
+                )
+                session.add(user)
+                await session.flush()
+                repo = Repository(
+                    user_id=user.id,
+                    github_repo_id=999988,
+                    name=name,
+                    owner=owner,
+                    full_name=repo_full_name,
+                    is_active=True
+                )
+                session.add(repo)
+                await session.commit()
+    except Exception:
+        # Non-fatal if connecting across networks
+        pass
+
+
 async def main_async():
     parser = argparse.ArgumentParser(description="Darkrai Sustained Ingest Benchmark")
     parser.add_argument(
@@ -241,8 +278,8 @@ async def main_async():
     )
     parser.add_argument(
         "--secret",
-        default=os.environ.get("GITHUB_WEBHOOK_SECRET", "darkrai_test_global_secret"),
-        help="Global webhook secret for HMAC signing",
+        default=None,
+        help="Global webhook secret for HMAC signing (defaults to settings.GITHUB_WEBHOOK_SECRET from .env)",
     )
     parser.add_argument(
         "--repo",
@@ -303,6 +340,9 @@ async def main_async():
         from backend.app.main import app
         app_instance = app
 
+    active_secret = args.secret or os.environ.get("GITHUB_WEBHOOK_SECRET") or settings.GITHUB_WEBHOOK_SECRET
+    await ensure_repo_seeded(args.repo)
+
     stage_results = []
     for rate in args.rates:
         print(f"\n--> Running sustained stage: {rate} req/s for {args.duration}s ...")
@@ -310,7 +350,7 @@ async def main_async():
             target_url=args.target_url,
             target_rate=rate,
             duration_secs=args.duration,
-            secret=args.secret,
+            secret=active_secret,
             repo_name=args.repo,
             concurrency_pool=max(50, rate // 2),
             in_process_app=app_instance,

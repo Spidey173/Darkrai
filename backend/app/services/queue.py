@@ -346,7 +346,7 @@ class EventQueue:
                         WebhookEvent.created_at <= pending_cutoff
                     )
                     .order_by(WebhookEvent.created_at.asc())
-                    .limit(20)
+                    .limit(settings.RECOVERY_SCAN_BATCH_SIZE)
                 )
                 if not is_sqlite:
                     pending_stmt = pending_stmt.with_for_update(skip_locked=True)
@@ -373,7 +373,7 @@ class EventQueue:
                         )
                     )
                     .order_by(WebhookEvent.updated_at.asc())
-                    .limit(20)
+                    .limit(settings.RECOVERY_SCAN_BATCH_SIZE)
                 )
                 if not is_sqlite:
                     stale_stmt = stale_stmt.with_for_update(skip_locked=True)

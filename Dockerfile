@@ -12,7 +12,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY backend/requirements.lock /build/requirements.lock
 RUN pip install --no-cache-dir --upgrade pip && \
-    pip wheel --no-cache-dir --wheel-dir /build/wheels -r requirements.lock
+    pip wheel --no-cache-dir --no-deps --wheel-dir /build/wheels -r requirements.lock
 
 # Stage 2: Runtime runner
 FROM python:3.12-slim AS runner
