@@ -46,6 +46,25 @@ class ASTAnalysisReport:
     analyzed_lines: int = 0
     parse_error: Optional[str] = None
 
+    def filter_to_changed_lines(self, changed_lines: set[int]) -> "ASTAnalysisReport":
+        """Filters findings to only those present on modified/added lines in a pull request diff."""
+        if not changed_lines:
+            return self
+        filtered_findings = [f for f in self.findings if f.line in changed_lines]
+        new_risk = min(100, sum(
+            40 if f.severity == "CRITICAL" else 20 if f.severity == "HIGH" else 10
+            for f in filtered_findings
+        ))
+        return ASTAnalysisReport(
+            filename=self.filename,
+            is_safe=len(filtered_findings) == 0,
+            risk_score=new_risk,
+            total_findings=len(filtered_findings),
+            findings=filtered_findings,
+            analyzed_lines=self.analyzed_lines,
+            parse_error=self.parse_error
+        )
+
     def to_dict(self) -> Dict[str, Any]:
         return {
             "filename": self.filename,
@@ -83,6 +102,26 @@ class ASTAnalysisReport:
             lines.append(f"| {sev_badge} | `{f.rule_id}` | L{f.line} | {f.message} | {f.recommendation} |")
 
         return "\n".join(lines)
+
+def parse_changed_line_numbers(patch: Optional[str]) -> set[int]:
+    """Extracts the set of modified or added line numbers in the new file from a unified diff patch."""
+    changed_lines = set()
+    if not patch:
+        return changed_lines
+    current_line = 0
+    for line in patch.splitlines():
+        if line.startswith("@@"):
+            match = re.search(r"\+(\d+)(?:,(\d+))?", line)
+            if match:
+                current_line = int(match.group(1))
+        elif line.startswith("+") and not line.startswith("+++"):
+            changed_lines.add(current_line)
+            current_line += 1
+        elif line.startswith("-") and not line.startswith("---"):
+            pass
+        else:
+            current_line += 1
+    return changed_lines
 
 class _SecurityVisitor(ast.NodeVisitor):
     def __init__(self, source_lines: List[str]):

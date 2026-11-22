@@ -18,7 +18,7 @@ from backend.app.models.user import User
 from backend.app.services.encryption import decrypt_token
 from backend.app.services.github_client import GitHubClient
 from backend.app.services.rule_engine import RuleEngine
-from backend.app.services.ast_reviewer import ASTSecurityLinter
+from backend.app.services.ast_reviewer import ASTSecurityLinter, ASTAnalysisReport, parse_changed_line_numbers
 from backend.app.services.ai_reviewer import AIReviewer
 from backend.app.services.event_stream import stream_broker
 
@@ -202,18 +202,67 @@ async def _process_core(
             title = pr_data.get("title", "")
             body_text = pr_data.get("body", "")
 
+        ast_context = {}
+        all_file_reports = []
+
         if event.event_type == "pull_request" and number:
+            head_sha = pr_data.get("head", {}).get("sha", "HEAD")
+            try:
+                pr_files = await GitHubClient.fetch_pull_request_files(
+                    github_token, repository.owner, repository.name, number
+                )
+            except Exception as fe_err:
+                logger.warning("Could not fetch PR files for AST review: %s", fe_err)
+                pr_files = []
+
+            py_files = [f for f in pr_files if f.get("filename", "").endswith(".py") and f.get("status") != "removed"]
+            for py_f in py_files:
+                filename = py_f.get("filename", "")
+                patch = py_f.get("patch", "")
+                changed_lines = parse_changed_line_numbers(patch)
+                try:
+                    full_code = await GitHubClient.fetch_file_content(
+                        github_token, repository.owner, repository.name, filename, ref=head_sha
+                    )
+                except Exception as file_err:
+                    logger.warning("Could not fetch full file content for %s: %s", filename, file_err)
+                    full_code = None
+
+                if full_code:
+                    raw_report = ASTSecurityLinter.analyze_code(full_code, filename=filename)
+                    if changed_lines:
+                        pr_report = raw_report.filter_to_changed_lines(changed_lines)
+                    else:
+                        pr_report = raw_report
+                    all_file_reports.append(pr_report)
+
             try:
                 diff_text = await GitHubClient.fetch_pull_request_diff(
                     github_token, repository.owner, repository.name, number
                 )
             except Exception as diff_err:
-                logger.warning("Could not fetch PR diff for AST review: %s", diff_err)
+                logger.warning("Could not fetch PR diff: %s", diff_err)
 
-        ast_context = {}
-        code_sample = diff_text or body_text
-        if code_sample and ("def " in code_sample or "import " in code_sample or "class " in code_sample):
-            ast_report = ASTSecurityLinter.analyze_code(code_sample, filename=f"PR_{number or 0}.py")
+        if all_file_reports:
+            total_findings = sum(r.total_findings for r in all_file_reports)
+            max_risk = max((r.risk_score for r in all_file_reports), default=0)
+            all_findings = [f for r in all_file_reports for f in r.findings]
+            combined_report = ASTAnalysisReport(
+                filename=f"PR #{number}",
+                is_safe=total_findings == 0,
+                risk_score=max_risk,
+                total_findings=total_findings,
+                findings=all_findings,
+                analyzed_lines=sum(r.analyzed_lines for r in all_file_reports)
+            )
+            ast_context = {
+                "is_safe": combined_report.is_safe,
+                "ast_risk": combined_report.risk_score,
+                "findings_count": combined_report.total_findings,
+                "ast_report": combined_report
+            }
+        elif body_text and ("def " in body_text or "import " in body_text or "class " in body_text):
+            ast_report = ASTSecurityLinter.analyze_code(body_text, filename=f"PR_{number or 0}.py")
             ast_context = {
                 "is_safe": ast_report.is_safe,
                 "ast_risk": ast_report.risk_score,
@@ -360,8 +409,10 @@ async def _process_core(
                                 details = {"message": formatted_message, "status_code": slack_res.status_code}
 
                         elif action_type == "ast_security_scan":
-                            code_to_scan = diff_text or body_text or ""
-                            scan_report = ASTSecurityLinter.analyze_code(code_to_scan, filename=f"PR_{number or 'patch'}.py")
+                            scan_report = ast_context.get("ast_report")
+                            if not scan_report:
+                                code_to_scan = body_text or ""
+                                scan_report = ASTSecurityLinter.analyze_code(code_to_scan, filename=f"PR_{number or 'patch'}.py")
                             details = scan_report.to_dict()
 
                             if not scan_report.is_safe and number:

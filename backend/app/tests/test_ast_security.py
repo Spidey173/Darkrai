@@ -134,3 +134,89 @@ index abcdef1..0123456 100644
     assert report.risk_score >= 40
     rule_ids = [f.rule_id for f in report.findings]
     assert "AST_SEC_001_DANGEROUS_EXEC" in rule_ids
+
+@pytest.mark.asyncio
+async def test_github_client_rate_limit_backoff():
+    """Verifies that GitHubClient handles 429 rate limit with backoff and retries."""
+    from unittest.mock import patch, AsyncMock
+    import httpx
+    from backend.app.services.github_client import GitHubClient
+
+    resp_429 = httpx.Response(status_code=429, headers={"Retry-After": "0.01"}, text="rate limited")
+    resp_200 = httpx.Response(status_code=200, json=[{"id": 1, "name": "repo1"}])
+
+    with patch("httpx.AsyncClient.request", side_effect=[resp_429, resp_200]) as mock_req, \
+         patch("asyncio.sleep", new_callable=AsyncMock) as mock_sleep:
+        res = await GitHubClient.list_user_repos("token123")
+        assert res == [{"id": 1, "name": "repo1"}]
+        assert mock_req.call_count == 2
+        mock_sleep.assert_called_once_with(0.01)
+
+@pytest.mark.asyncio
+async def test_github_client_diff_truncation_logged(caplog):
+    """Verifies that truncated PR diffs trigger a warning log."""
+    from unittest.mock import patch
+    import httpx
+    from backend.app.services.github_client import GitHubClient
+    import logging
+
+    large_diff = "diff --git a/file.py b/file.py\n" + ("+ line\n" * 100) + "warning: diff suppressed, diff too large"
+    resp_truncated = httpx.Response(status_code=200, text=large_diff)
+
+    with patch("httpx.AsyncClient.request", return_value=resp_truncated):
+        with caplog.at_level(logging.WARNING):
+            diff = await GitHubClient.fetch_pull_request_diff("token", "owner", "repo", 42)
+            assert "diff too large" in diff
+            assert any("truncated by GitHub" in record.message for record in caplog.records)
+
+def test_ast_pipeline_full_file_linting_mapped_to_diff_lines():
+    """
+    Verifies that full file contents are analyzed with AST and findings are mapped
+    to only changed line numbers, ignoring unmodified lines.
+    """
+    from backend.app.services.ast_reviewer import parse_changed_line_numbers
+
+    full_file_content = """# Full valid python module
+import os
+
+def calculate(x):
+    return x * 2
+
+def dangerous_function(user_input):
+    eval(user_input)
+
+def safe_finish():
+    return True
+"""
+    # Diff hunk that only touches line 5 (calculate change), not line 8 (where eval is)
+    safe_patch = """@@ -4,3 +4,3 @@
+ def calculate(x):
+-    return x * 2
++    return x * 4
+"""
+    changed_lines = parse_changed_line_numbers(safe_patch)
+    assert 5 in changed_lines
+    assert 8 not in changed_lines
+
+    # Analyze full valid file
+    full_report = ASTSecurityLinter.analyze_code(full_file_content, filename="module.py")
+    assert full_report.total_findings > 0  # Finds eval at line 8
+    assert any(f.line == 8 for f in full_report.findings)
+
+    # Filter findings to changed lines in PR
+    pr_report = full_report.filter_to_changed_lines(changed_lines)
+    # The vulnerability at line 8 was NOT in the PR's changed lines!
+    assert pr_report.is_safe is True
+    assert pr_report.total_findings == 0
+
+    # Diff hunk that modifies line 8 (adding eval)
+    vuln_patch = """@@ -7,3 +7,4 @@
+ def dangerous_function(user_input):
++    eval(user_input)
+"""
+    vuln_changed = parse_changed_line_numbers(vuln_patch)
+    assert 8 in vuln_changed
+    pr_vuln_report = full_report.filter_to_changed_lines(vuln_changed)
+    assert pr_vuln_report.is_safe is False
+    assert pr_vuln_report.total_findings == 1
+    assert pr_vuln_report.findings[0].line == 8
