@@ -1,7 +1,8 @@
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Any, Dict
 import logging
-from jose import jwt, JWTError
+import jwt
+from jwt.exceptions import PyJWTError as JWTError
 from backend.app.core.config import settings
 
 logger = logging.getLogger("app.utils.jwt")

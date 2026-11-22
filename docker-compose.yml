@@ -1,0 +1,91 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: darkrai-postgres
+    restart: unless-stopped
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: darkrai
+      POSTGRES_PASSWORD: darkrai_dev_password
+      POSTGRES_DB: darkrai
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U darkrai -d darkrai"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: darkrai-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: darkrai-api
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      APP_ENV: production
+      DATABASE_URL: postgresql+asyncpg://darkrai:darkrai_dev_password@postgres:5432/darkrai
+      REDIS_URL: redis://redis:6379/0
+      USE_REDIS_QUEUE: "true"
+      EXECUTE_INLINE: "false"
+      SECRET_KEY: "darkrai-dev-secret-key-32bytes-for-development"
+      ENCRYPTION_KEY: "DgMHhFBzYTgCBS_Y9pSwCl5_ObmQUmD1i528mpYdPTQ="
+      GITHUB_WEBHOOK_SECRET: "darkrai_webhook_sec_8f9c1b2e3d4a5f60718293a4b5c6d7e8"
+      WEBHOOK_BASE_URL: "http://localhost:8000"
+      FRONTEND_URL: "http://localhost:3000"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/v1/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: darkrai-worker
+    restart: unless-stopped
+    command: ["python", "-m", "backend.app.worker"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      APP_ENV: production
+      DATABASE_URL: postgresql+asyncpg://darkrai:darkrai_dev_password@postgres:5432/darkrai
+      REDIS_URL: redis://redis:6379/0
+      USE_REDIS_QUEUE: "true"
+      EXECUTE_INLINE: "false"
+      SECRET_KEY: "darkrai-dev-secret-key-32bytes-for-development"
+      ENCRYPTION_KEY: "DgMHhFBzYTgCBS_Y9pSwCl5_ObmQUmD1i528mpYdPTQ="
+      GITHUB_WEBHOOK_SECRET: "darkrai_webhook_sec_8f9c1b2e3d4a5f60718293a4b5c6d7e8"
+      WEBHOOK_BASE_URL: "http://localhost:8000"
+
+volumes:
+  postgres_data:
+  redis_data:
+

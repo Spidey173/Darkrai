@@ -273,3 +273,39 @@ def test_env_files_not_tracked_and_examples_clean():
         assert "ghp_" not in content
         assert "AKIA" not in content
         assert "darkrai_webhook_sec_" not in content
+
+def test_docker_and_compose_configuration():
+    """Verifies that non-root multi-stage Dockerfile and full docker-compose exist with required services."""
+    from pathlib import Path
+    root_dir = Path(__file__).resolve().parent.parent.parent.parent
+
+    dockerfile = root_dir / "Dockerfile"
+    compose_file = root_dir / "docker-compose.yml"
+    lockfile = root_dir / "backend" / "requirements.lock"
+
+    assert dockerfile.exists(), "Dockerfile must exist"
+    assert compose_file.exists(), "docker-compose.yml must exist"
+    assert lockfile.exists(), "backend/requirements.lock must exist"
+
+    df_text = dockerfile.read_text()
+    assert "AS builder" in df_text, "Dockerfile must use multi-stage build"
+    assert "USER darkrai" in df_text, "Dockerfile must run as non-root user"
+    assert "HEALTHCHECK" in df_text, "Dockerfile must include container healthcheck"
+
+    compose_text = compose_file.read_text()
+    for svc in ("api:", "worker:", "redis:", "postgres:"):
+        assert svc in compose_text, f"docker-compose must define service {svc}"
+
+def test_pyjwt_session_token_flow():
+    """Verifies that PyJWT generates and decodes valid session tokens with expiration handling."""
+    from backend.app.utils.jwt import create_session_token, decode_session_token
+    test_user_id = str(uuid.uuid4())
+    token = create_session_token(test_user_id)
+    assert isinstance(token, str)
+
+    decoded = decode_session_token(token)
+    assert decoded == test_user_id
+
+    # Test expired token
+    expired_token = create_session_token(test_user_id, expires_delta=timedelta(seconds=-10))
+    assert decode_session_token(expired_token) is None
