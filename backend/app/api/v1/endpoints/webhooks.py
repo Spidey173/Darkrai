@@ -3,6 +3,7 @@ import logging
 import uuid as _uuid_module
 from fastapi import APIRouter, Request, Header, HTTPException, status, Depends, Response
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import joinedload, selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -190,7 +191,7 @@ async def github_webhook_receiver(
     if existing_event:
         logger.info("Webhook delivery ID '%s' already ingested. Skipping duplicate.", x_github_delivery)
         response.status_code = status.HTTP_200_OK
-        return {"detail": "Webhook event delivery duplicate, skipped processing."}
+        return {"detail": "Webhook event delivery duplicate, skipped processing.", "status": "deduplicated"}
 
     action = payload.get("action")
 
@@ -205,8 +206,17 @@ async def github_webhook_receiver(
         retry_count=0
     )
     db.add(new_event)
-    await db.commit()
-    await db.refresh(new_event)
+    try:
+        await db.commit()
+        await db.refresh(new_event)
+    except IntegrityError:
+        await db.rollback()
+        logger.info(
+            "Webhook delivery ID '%s' duplicate detected via race condition (IntegrityError). Returning deduplicated.",
+            x_github_delivery
+        )
+        response.status_code = status.HTTP_200_OK
+        return {"detail": "Webhook event delivery duplicate, skipped processing.", "status": "deduplicated"}
 
     await stream_broker.broadcast("webhook:ingested", {
         "event_id": str(new_event.id),

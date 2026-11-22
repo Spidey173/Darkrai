@@ -514,3 +514,94 @@ async def test_action_idempotency_reconciles_crash_before_success_log(db_session
         assert log_label.status == "success"
         assert log_label.details.get("reconciled_after_crash") is True
 
+@pytest.mark.asyncio
+async def test_concurrent_duplicate_deliveries_no_500_and_single_row(client: AsyncClient, db_session: AsyncSession):
+    """
+    Fires concurrent duplicate webhook deliveries with the identical delivery_id.
+    Asserts no 500 status codes, all responses are 202 or 200 (deduplicated),
+    and exactly one row is persisted in WebhookEvent.
+    """
+    import hmac
+    from backend.app.core.config import settings
+    from backend.app.main import app
+    from backend.app.api.deps import get_db
+    import backend.app.db.session as db_session_module
+
+    user = User(
+        github_user_id=888999,
+        github_username="raceuser",
+        github_access_token_encrypted=encrypt_token("gh_token_race")
+    )
+    db_session.add(user)
+    await db_session.flush()
+
+    repo = Repository(
+        user_id=user.id,
+        github_repo_id=777666,
+        name="race-repo",
+        owner="raceuser",
+        full_name="raceuser/race-repo",
+        is_active=True
+    )
+    db_session.add(repo)
+    await db_session.commit()
+
+    delivery_id = str(uuid.uuid4())
+    payload = {
+        "action": "opened",
+        "issue": {"number": 10, "title": "Race test", "body": "Race body"},
+        "repository": {"full_name": "raceuser/race-repo"}
+    }
+    raw_bytes = json.dumps(payload).encode("utf-8")
+    sig_hex = hmac.new(
+        key=settings.GITHUB_WEBHOOK_SECRET.encode("utf-8"),
+        msg=raw_bytes,
+        digestmod=hashlib.sha256
+    ).hexdigest()
+    sig = f"sha256={sig_hex}"
+
+    headers = {
+        "Content-Type": "application/json",
+        "X-GitHub-Event": "issues",
+        "X-GitHub-Delivery": delivery_id,
+        "X-Hub-Signature-256": sig
+    }
+
+    # Override get_db with per-request session generator to simulate independent database connections
+    async def _get_concurrent_db():
+        async with db_session_module.async_session_maker() as session:
+            yield session
+
+    app.dependency_overrides[get_db] = _get_concurrent_db
+    try:
+        # Fire 6 concurrent duplicate requests simultaneously
+        responses = await asyncio.gather(*[
+            client.post("/api/v1/webhooks/github", content=raw_bytes, headers=headers)
+            for _ in range(6)
+        ])
+    finally:
+        async def _restore_db():
+            yield db_session
+        app.dependency_overrides[get_db] = _restore_db
+
+    # Assert no 500 errors occurred
+    status_codes = [r.status_code for r in responses]
+    assert all(code in (200, 202) for code in status_codes), f"Unexpected status codes: {status_codes}"
+    assert 500 not in status_codes
+
+    # Exactly one request should be 202 (first ingest), and the rest 200 (deduplicated)
+    assert status_codes.count(202) == 1
+    assert status_codes.count(200) == 5
+
+    for r in responses:
+        if r.status_code == 200:
+            data = r.json()
+            assert "duplicate" in data.get("detail", "").lower() or data.get("status") == "deduplicated"
+
+    # Query DB to assert exactly ONE row was created with this delivery_id
+    parsed_uuid = uuid.UUID(delivery_id)
+    events = (await db_session.execute(
+        select(WebhookEvent).where(WebhookEvent.delivery_id == parsed_uuid)
+    )).scalars().all()
+    assert len(events) == 1
+
