@@ -334,6 +334,9 @@ class EventQueue:
 
         try:
             async with async_session_maker() as session:
+                bind = session.get_bind()
+                is_sqlite = bind.dialect.name == "sqlite" if bind else False
+
                 # 1. Stranded pending events created more than 5s ago
                 pending_cutoff = now - timedelta(seconds=5)
                 pending_stmt = (
@@ -345,6 +348,8 @@ class EventQueue:
                     .order_by(WebhookEvent.created_at.asc())
                     .limit(20)
                 )
+                if not is_sqlite:
+                    pending_stmt = pending_stmt.with_for_update(skip_locked=True)
                 pending_res = await session.execute(pending_stmt)
                 pending_events = pending_res.scalars().all()
 
@@ -370,6 +375,8 @@ class EventQueue:
                     .order_by(WebhookEvent.updated_at.asc())
                     .limit(20)
                 )
+                if not is_sqlite:
+                    stale_stmt = stale_stmt.with_for_update(skip_locked=True)
                 stale_res = await session.execute(stale_stmt)
                 stale_events = stale_res.scalars().all()
 

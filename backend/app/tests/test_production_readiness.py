@@ -309,3 +309,86 @@ def test_pyjwt_session_token_flow():
     # Test expired token
     expired_token = create_session_token(test_user_id, expires_delta=timedelta(seconds=-10))
     assert decode_session_token(expired_token) is None
+
+@pytest.mark.asyncio
+async def test_recovery_scan_supports_skip_locked_clause(db_session: AsyncSession):
+    """Verifies that recover_stranded_events executes cleanly with dialect-aware locking."""
+    from backend.app.services.queue import event_queue
+    # Calling recovery scan on test SQLite database executes without throwing syntax error
+    recovered_count = await event_queue.recover_stranded_events(stale_seconds=300)
+    assert isinstance(recovered_count, int)
+
+@pytest.mark.asyncio
+async def test_fork_pr_fetches_file_from_head_repository(db_session: AsyncSession):
+    """Verifies that PR processing resolves head_owner and head_name from fork pull requests."""
+    from backend.app.models.event import WebhookEvent
+    from backend.app.models.repository import Repository
+    from backend.app.models.user import User
+    from backend.app.services.event_processor import _process_core
+    from unittest.mock import AsyncMock, patch
+
+    mock_user = User(
+        github_user_id=88123,
+        github_username="baseuser",
+        github_access_token_encrypted=encrypt_token("ghp_fake_token")
+    )
+    db_session.add(mock_user)
+    await db_session.flush()
+
+    mock_repo = Repository(
+        user_id=mock_user.id,
+        github_repo_id=77123,
+        owner="baseowner",
+        name="baserepo",
+        full_name="baseowner/baserepo",
+        is_active=True
+    )
+    db_session.add(mock_repo)
+    await db_session.flush()
+
+    fork_pr_payload = {
+        "action": "opened",
+        "pull_request": {
+            "number": 99,
+            "title": "Fix something from fork",
+            "body": "PR description",
+            "head": {
+                "sha": "forksha123",
+                "repo": {
+                    "owner": {"login": "forkcontributor"},
+                    "name": "forked-repo"
+                }
+            }
+        }
+    }
+    mock_event = WebhookEvent(
+        repository_id=mock_repo.id,
+        event_type="pull_request",
+        action="opened",
+        payload=fork_pr_payload,
+        status="pending",
+        delivery_id=uuid.uuid4()
+    )
+    db_session.add(mock_event)
+    await db_session.commit()
+
+    with patch("backend.app.services.github_client.GitHubClient.fetch_pull_request_files", new_callable=AsyncMock) as mock_pr_files, \
+         patch("backend.app.services.github_client.GitHubClient.fetch_file_content", new_callable=AsyncMock) as mock_fetch_content, \
+         patch("backend.app.services.github_client.GitHubClient.fetch_pull_request_diff", new_callable=AsyncMock) as mock_diff:
+
+        mock_pr_files.return_value = [
+            {"filename": "app/auth.py", "status": "modified", "patch": "@@ -1,1 +1,2 @@\n+print('test')\n"}
+        ]
+        mock_fetch_content.return_value = "print('test')\n"
+        mock_diff.return_value = ""
+
+        await _process_core(db_session, str(mock_event.id), event=None, repository=mock_repo, owner_user=mock_user)
+
+        # Assert file content was fetched from fork owner & fork repo at fork head sha
+        mock_fetch_content.assert_called_once_with(
+            "ghp_fake_token",
+            "forkcontributor",
+            "forked-repo",
+            "app/auth.py",
+            ref="forksha123"
+        )

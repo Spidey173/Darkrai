@@ -206,7 +206,20 @@ async def _process_core(
         all_file_reports = []
 
         if event.event_type == "pull_request" and number:
-            head_sha = pr_data.get("head", {}).get("sha", "HEAD")
+            head_info = pr_data.get("head", {})
+            head_sha = head_info.get("sha", "HEAD")
+            head_repo = head_info.get("repo")
+            head_owner = (
+                head_repo.get("owner", {}).get("login")
+                if (head_repo and isinstance(head_repo.get("owner"), dict) and head_repo.get("owner", {}).get("login"))
+                else repository.owner
+            )
+            head_name = (
+                head_repo.get("name")
+                if (head_repo and head_repo.get("name"))
+                else repository.name
+            )
+
             try:
                 pr_files = await GitHubClient.fetch_pull_request_files(
                     github_token, repository.owner, repository.name, number
@@ -215,17 +228,48 @@ async def _process_core(
                 logger.warning("Could not fetch PR files for AST review: %s", fe_err)
                 pr_files = []
 
-            py_files = [f for f in pr_files if f.get("filename", "").endswith(".py") and f.get("status") != "removed"]
+            # Filter to Python files that were not deleted
+            py_files = [
+                f for f in pr_files
+                if f.get("filename", "").endswith(".py") and f.get("status") not in ("removed",)
+            ]
+
+            # Enforce max file scan limit per PR to protect API quota and execution latency
+            MAX_PR_FILES_TO_ANALYZE = 25
+            if len(py_files) > MAX_PR_FILES_TO_ANALYZE:
+                logger.warning(
+                    "PR #%s contains %d changed Python files; analyzing first %d files to preserve API quota.",
+                    number, len(py_files), MAX_PR_FILES_TO_ANALYZE
+                )
+                py_files = py_files[:MAX_PR_FILES_TO_ANALYZE]
+
             for py_f in py_files:
                 filename = py_f.get("filename", "")
+                status = py_f.get("status", "")
                 patch = py_f.get("patch", "")
+
+                # If renamed without content modifications, skip AST scan
+                if status == "renamed" and (not patch or py_f.get("changes") == 0):
+                    continue
+
                 changed_lines = parse_changed_line_numbers(patch)
                 try:
                     full_code = await GitHubClient.fetch_file_content(
-                        github_token, repository.owner, repository.name, filename, ref=head_sha
+                        github_token, head_owner, head_name, filename, ref=head_sha
                     )
                 except Exception as file_err:
-                    logger.warning("Could not fetch full file content for %s: %s", filename, file_err)
+                    logger.warning(
+                        "Could not fetch full file content for %s from %s/%s at %s: %s",
+                        filename, head_owner, head_name, head_sha, file_err
+                    )
+                    full_code = None
+
+                # Protect against oversized files causing memory or parser spikes
+                if full_code and len(full_code.encode("utf-8")) > 500_000:
+                    logger.warning(
+                        "File %s (%d bytes) exceeds AST analysis size cap. Skipping.",
+                        filename, len(full_code)
+                    )
                     full_code = None
 
                 if full_code:
