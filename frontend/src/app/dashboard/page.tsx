@@ -127,14 +127,19 @@ export default function OverviewPage() {
         fetch('/api/v1/dashboard/queue'),
         fetch('/api/v1/dashboard/logs'),
       ]);
-      if (statsRes.ok && eventsRes.ok) {
-        const [statsData, eventsData] = await Promise.all([
-          statsRes.json(),
-          eventsRes.json(),
-        ]);
+      if (statsRes.ok) {
+        const statsData = await statsRes.json();
         setStats(statsData);
+        setIsLiveConnected(true);
+      } else {
+        setIsLiveConnected(false);
+      }
+
+      if (eventsRes.ok) {
+        const eventsData = await eventsRes.json();
         setEvents(eventsData.events || []);
       }
+
       if (queueRes.ok) {
         const qData = await queueRes.json();
         setQueueMetrics(qData);
@@ -149,9 +154,9 @@ export default function OverviewPage() {
           });
         }
       }
-      setIsLiveConnected(true);
     } catch (e) {
       console.error('Failed to load dashboard telemetry:', e);
+      setIsLiveConnected(false);
     } finally {
       setLoading(false);
     }
@@ -290,16 +295,16 @@ export default function OverviewPage() {
           <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
             <h1 className={styles.pageTitle}>Observability Command Center</h1>
             <span style={{
-              background: isLiveConnected ? 'rgba(34, 197, 94, 0.12)' : 'rgba(148, 163, 184, 0.12)',
-              border: `1px solid ${isLiveConnected ? 'rgba(34, 197, 94, 0.4)' : 'rgba(148, 163, 184, 0.3)'}`,
-              color: isLiveConnected ? '#4ade80' : '#94a3b8',
+              background: isLiveConnected ? 'rgba(34, 197, 94, 0.12)' : 'rgba(245, 158, 11, 0.12)',
+              border: `1px solid ${isLiveConnected ? 'rgba(34, 197, 94, 0.4)' : 'rgba(245, 158, 11, 0.4)'}`,
+              color: isLiveConnected ? '#4ade80' : '#f59e0b',
               fontSize: '0.75rem',
               fontWeight: 600,
               padding: '2px 8px',
               borderRadius: '6px',
               letterSpacing: '0.04em'
             }}>
-              {isLiveConnected ? '● Live Stream' : '○ Polling Active'}
+              {isLiveConnected ? '● Live Stream' : '○ Demo / Offline'}
             </span>
           </div>
           <p className={styles.pageSubtitle}>
