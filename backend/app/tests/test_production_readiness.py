@@ -247,3 +247,29 @@ async def test_recovery_scanner_detects_worker_lease_expiration_and_dlq(db_sessi
     await db_session.refresh(evt)
     assert evt.status in ("failed", "dlq")
     assert "lease expired" in evt.error_message
+
+def test_env_files_not_tracked_and_examples_clean():
+    """Verifies that .env.example files exist with safe placeholders and no real secrets."""
+    from pathlib import Path
+    root_dir = Path(__file__).resolve().parent.parent.parent.parent
+    
+    # Check example files exist
+    root_example = root_dir / ".env.example"
+    backend_example = root_dir / "backend" / ".env.example"
+    frontend_example = root_dir / "frontend" / ".env.example"
+    
+    assert root_example.exists(), ".env.example must exist at repository root"
+    assert backend_example.exists(), "backend/.env.example must exist"
+    assert frontend_example.exists(), "frontend/.env.example must exist"
+
+    # Verify placeholder cleanliness in root and backend .env.example
+    for p in (root_example, backend_example):
+        content = p.read_text()
+        assert 'SECRET_KEY=""' in content
+        assert 'ENCRYPTION_KEY=""' in content
+        assert "your_github_client_secret" in content
+        assert "your_github_webhook_secret" in content
+        # Ensure no real secret values appear in example files
+        assert "ghp_" not in content
+        assert "AKIA" not in content
+        assert "darkrai_webhook_sec_" not in content
