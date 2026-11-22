@@ -220,3 +220,60 @@ def safe_finish():
     assert pr_vuln_report.is_safe is False
     assert pr_vuln_report.total_findings == 1
     assert pr_vuln_report.findings[0].line == 8
+
+def test_ast_linter_method_eval_and_constant_eval_not_flagged():
+    """Verifies that model.eval() and eval('1+1') are not flagged as security violations."""
+    code = """
+def run_model(model):
+    model.eval()
+    return True
+
+def calculate_static():
+    x = eval("1 + 1")
+    return x
+"""
+    report = ASTSecurityLinter.analyze_code(code, filename="safe_eval.py")
+    assert report.is_safe is True
+    assert report.total_findings == 0
+    assert "AST_SEC_001_DANGEROUS_EXEC" not in [f.rule_id for f in report.findings]
+
+def test_ast_linter_sql_concat_and_one_hop_tracking():
+    """Verifies that string concatenation with + and one-hop variable assignments are flagged."""
+    # 1. Direct concatenation with +
+    code_direct_add = """
+def query_direct(cursor, user_id):
+    cursor.execute("SELECT * FROM users WHERE id = " + user_id)
+"""
+    rep1 = ASTSecurityLinter.analyze_code(code_direct_add, filename="direct_add.py")
+    assert rep1.is_safe is False
+    assert any(f.rule_id == "AST_SEC_003_SQL_INJECTION" for f in rep1.findings)
+
+    # 2. One-hop tracking with +
+    code_one_hop_add = """
+def query_one_hop(cursor, user_id):
+    query = "SELECT * FROM users WHERE id = " + user_id
+    cursor.execute(query)
+"""
+    rep2 = ASTSecurityLinter.analyze_code(code_one_hop_add, filename="one_hop_add.py")
+    assert rep2.is_safe is False
+    assert any(f.rule_id == "AST_SEC_003_SQL_INJECTION" for f in rep2.findings)
+
+    # 3. One-hop tracking with f-string
+    code_one_hop_fstring = """
+def query_one_hop_fstring(cursor, user_id):
+    stmt = f"DELETE FROM sessions WHERE token = '{user_id}'"
+    cursor.execute(stmt)
+"""
+    rep3 = ASTSecurityLinter.analyze_code(code_one_hop_fstring, filename="one_hop_fstring.py")
+    assert rep3.is_safe is False
+    assert any(f.rule_id == "AST_SEC_003_SQL_INJECTION" for f in rep3.findings)
+
+    # 4. One-hop tracking with % format
+    code_one_hop_mod = """
+def query_one_hop_mod(cursor, user_id):
+    sql = "UPDATE accounts SET balance = 0 WHERE id = %s" % user_id
+    cursor.execute(sql)
+"""
+    rep4 = ASTSecurityLinter.analyze_code(code_one_hop_mod, filename="one_hop_mod.py")
+    assert rep4.is_safe is False
+    assert any(f.rule_id == "AST_SEC_003_SQL_INJECTION" for f in rep4.findings)

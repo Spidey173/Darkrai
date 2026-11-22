@@ -123,10 +123,54 @@ def parse_changed_line_numbers(patch: Optional[str]) -> set[int]:
             current_line += 1
     return changed_lines
 
+SQL_KEYWORDS = {
+    "SELECT", "INSERT", "UPDATE", "DELETE", "DROP", "ALTER", "CREATE", "TRUNCATE", "UNION", "FROM", "WHERE"
+}
+
+def _contains_sql_keyword(text: str) -> bool:
+    upper = text.upper()
+    return any(re.search(rf"\b{kw}\b", upper) for kw in SQL_KEYWORDS)
+
+def _has_sql_concat_or_interpolation(node: ast.AST) -> bool:
+    """Checks if an AST expression is an interpolated string or concatenation containing SQL keywords."""
+    if isinstance(node, ast.JoinedStr):
+        for part in node.values:
+            if isinstance(part, ast.Constant) and isinstance(part.value, str):
+                if _contains_sql_keyword(part.value):
+                    return True
+        return False
+
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
+        if isinstance(node.left, ast.Constant) and isinstance(node.left.value, str):
+            if _contains_sql_keyword(node.left.value):
+                return True
+        return False
+
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "format":
+        if isinstance(node.func.value, ast.Constant) and isinstance(node.func.value.value, str):
+            if _contains_sql_keyword(node.func.value.value):
+                return True
+        return False
+
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        def _check_add(b_node: ast.AST) -> bool:
+            if isinstance(b_node, ast.Constant) and isinstance(b_node.value, str):
+                return _contains_sql_keyword(b_node.value)
+            if isinstance(b_node, ast.BinOp) and isinstance(b_node.op, ast.Add):
+                return _check_add(b_node.left) or _check_add(b_node.right)
+            return False
+
+        if _check_add(node):
+            return True
+        return False
+
+    return False
+
 class _SecurityVisitor(ast.NodeVisitor):
     def __init__(self, source_lines: List[str]):
         self.source_lines = source_lines
         self.findings: List[Finding] = []
+        self.scope_stack: List[Dict[str, bool]] = [{}]
 
     def _get_snippet(self, node: ast.AST) -> str:
         lineno = getattr(node, "lineno", 1)
@@ -134,23 +178,31 @@ class _SecurityVisitor(ast.NodeVisitor):
             return self.source_lines[lineno - 1].strip()
         return ""
 
-    def visit_Call(self, node: ast.Call):
-        func_name = None
-        if isinstance(node.func, ast.Name):
-            func_name = node.func.id
-        elif isinstance(node.func, ast.Attribute):
-            func_name = node.func.attr
+    def visit_FunctionDef(self, node: ast.FunctionDef):
+        self.scope_stack.append({})
+        self.generic_visit(node)
+        self.scope_stack.pop()
 
-        if func_name in ("eval", "exec", "compile"):
-            self.findings.append(Finding(
-                rule_id="AST_SEC_001_DANGEROUS_EXEC",
-                severity="CRITICAL",
-                line=node.lineno,
-                col=node.col_offset,
-                message=f"Dangerous dynamic code execution call '{func_name}()' detected.",
-                snippet=self._get_snippet(node),
-                recommendation=f"Avoid dynamic '{func_name}()'. Use structured parsers (e.g. json, ast.literal_eval) instead."
-            ))
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef):
+        self.scope_stack.append({})
+        self.generic_visit(node)
+        self.scope_stack.pop()
+
+    def visit_Call(self, node: ast.Call):
+        # 1. Flag eval/exec ONLY when called as a bare builtin Name, not as a method (.eval()).
+        # Also do NOT flag when the argument is a constant literal (e.g. eval("1+1")).
+        if isinstance(node.func, ast.Name) and node.func.id in ("eval", "exec"):
+            is_constant_arg = bool(node.args and isinstance(node.args[0], ast.Constant))
+            if not is_constant_arg:
+                self.findings.append(Finding(
+                    rule_id="AST_SEC_001_DANGEROUS_EXEC",
+                    severity="CRITICAL",
+                    line=node.lineno,
+                    col=node.col_offset,
+                    message=f"Dangerous dynamic code execution call '{node.func.id}()' detected.",
+                    snippet=self._get_snippet(node),
+                    recommendation=f"Avoid dynamic '{node.func.id}()'. Use structured parsers (e.g. json, ast.literal_eval) instead."
+                ))
 
         if isinstance(node.func, ast.Attribute):
             val = node.func.value
@@ -210,21 +262,28 @@ class _SecurityVisitor(ast.NodeVisitor):
                         recommendation="Use safe serialization formats like JSON, or yaml.safe_load()."
                     ))
 
-            if node.func.attr in ("execute", "executemany"):
+            # 2. SQL injection: check execute(), executemany(), raw()
+            if node.func.attr in ("execute", "executemany", "raw"):
                 if node.args:
                     first_arg = node.args[0]
-                    is_formatted = (
-                        isinstance(first_arg, ast.JoinedStr) or
-                        (isinstance(first_arg, ast.BinOp) and isinstance(first_arg.op, ast.Mod)) or
-                        (isinstance(first_arg, ast.Call) and getattr(first_arg.func, "attr", None) == "format")
-                    )
-                    if is_formatted:
+                    # Check direct concatenation / f-string / % / format with SQL keywords
+                    is_direct_sql_injection = _has_sql_concat_or_interpolation(first_arg)
+
+                    # Check simple one-hop tracking in function/enclosing scopes
+                    is_tracked_var = False
+                    if isinstance(first_arg, ast.Name):
+                        var_id = first_arg.id
+                        is_tracked_var = any(
+                            var_id in scope and scope[var_id] for scope in reversed(self.scope_stack)
+                        )
+
+                    if is_direct_sql_injection or is_tracked_var:
                         self.findings.append(Finding(
                             rule_id="AST_SEC_003_SQL_INJECTION",
                             severity="HIGH",
                             line=node.lineno,
                             col=node.col_offset,
-                            message="Potential raw SQL string interpolation in database execution call.",
+                            message="Potential raw SQL string interpolation or unparameterized variable in database execution call.",
                             snippet=self._get_snippet(node),
                             recommendation="Use parameterized queries (e.g. cursor.execute(query, (param,))) or ORM queries."
                         ))
@@ -246,8 +305,12 @@ class _SecurityVisitor(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_Assign(self, node: ast.Assign):
+        # One-hop SQL tracking: record variable assignments containing SQL keywords with concat/interpolation
+        is_sql_value = _has_sql_concat_or_interpolation(node.value)
         for target in node.targets:
             if isinstance(target, ast.Name):
+                if is_sql_value:
+                    self.scope_stack[-1][target.id] = True
                 var_name = target.id.lower()
                 if any(susp in var_name for susp in SUSPICIOUS_VAR_NAMES):
                     if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
