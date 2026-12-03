@@ -789,6 +789,7 @@ async def _process_core(
         logger.error("Event processing crash on event '%s': %s", event_id, str(err), exc_info=True)
         event.retry_count = (event.retry_count or 0) + 1
         event.lease_expires_at = None
+        event.updated_at = datetime.now(timezone.utc)
         if event.retry_count < settings.MAX_EVENT_RETRIES:
             event.status = "retrying"
         else:

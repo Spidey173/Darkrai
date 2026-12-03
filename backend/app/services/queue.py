@@ -359,13 +359,20 @@ class EventQueue:
                 bind = session.get_bind()
                 is_sqlite = bind.dialect.name == "sqlite" if bind else False
 
-                # 1. Stranded pending events created more than 5s ago
+                # 1. Stranded pending events or retrying events whose in-memory backoff task was lost on shutdown
                 pending_cutoff = now - timedelta(seconds=5)
                 pending_stmt = (
                     select(WebhookEvent)
                     .where(
-                        WebhookEvent.status == "pending",
-                        WebhookEvent.created_at <= pending_cutoff
+                        or_(
+                            (WebhookEvent.status == "pending") & (WebhookEvent.created_at <= pending_cutoff),
+                            (WebhookEvent.status == "retrying") & (
+                                or_(
+                                    WebhookEvent.updated_at <= pending_cutoff,
+                                    (WebhookEvent.updated_at == None) & (WebhookEvent.created_at <= pending_cutoff),
+                                )
+                            ),
+                        )
                     )
                     .order_by(WebhookEvent.created_at.asc())
                     .limit(settings.RECOVERY_SCAN_BATCH_SIZE)
@@ -376,7 +383,7 @@ class EventQueue:
                 pending_events = pending_res.scalars().all()
 
                 for evt in pending_events:
-                    logger.warning("Recovery scanner found stranded pending event %s. Claiming.", evt.id)
+                    logger.warning("Recovery scanner found stranded %s event %s. Claiming.", evt.status, evt.id)
                     try:
                         await process_webhook_event(str(evt.id), db=session, worker_id=self.worker_id)
                         recovered += 1

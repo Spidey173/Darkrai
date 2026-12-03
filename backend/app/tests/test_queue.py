@@ -514,3 +514,53 @@ async def test_worker_retry_backoff_does_not_block_healthy_events(monkeypatch):
         assert healthy_id in processed
     finally:
         await queue.stop_worker()
+
+
+@pytest.mark.asyncio
+async def test_recovery_scanner_reclaims_stranded_retrying_events(db_session: AsyncSession):
+    """Verifies that events stranded in 'retrying' status (e.g. worker stopped mid-backoff) are reclaimed."""
+    user = User(
+        github_user_id=710007,
+        github_username="retry_rec_user",
+        github_access_token_encrypted=encrypt_token("tok_retry_rec"),
+    )
+    db_session.add(user)
+    await db_session.flush()
+
+    repo = Repository(
+        user_id=user.id,
+        github_repo_id=71000701,
+        name="retry-rec-repo",
+        owner="retry_rec_user",
+        full_name="retry_rec_user/retry-rec-repo",
+        is_active=True,
+    )
+    db_session.add(repo)
+    await db_session.flush()
+
+    ten_seconds_ago = datetime.now(timezone.utc) - timedelta(seconds=10)
+    evt = WebhookEvent(
+        repository_id=repo.id,
+        delivery_id=uuid.uuid4(),
+        event_type="issues",
+        action="opened",
+        payload={"action": "opened", "issue": {"number": 55, "title": "Stranded retrying bug"}},
+        status="retrying",
+        retry_count=1,
+        created_at=ten_seconds_ago,
+        updated_at=ten_seconds_ago,
+    )
+    db_session.add(evt)
+    await db_session.commit()
+    await db_session.refresh(evt)
+
+    queue = EventQueue()
+    recovered = await queue.recover_stranded_events()
+    assert recovered >= 1
+
+    await db_session.refresh(evt)
+    assert evt.status == "completed"
+
+    for obj in (evt, repo, user):
+        await db_session.delete(obj)
+    await db_session.commit()
