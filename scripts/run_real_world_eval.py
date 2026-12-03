@@ -4,10 +4,12 @@ Runs ASTSecurityLinter and Bandit across real-world Python repositories.
 Collects findings, breaks them down by category, and outputs summary statistics.
 """
 
+import argparse
 import json
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -17,11 +19,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from backend.app.services.ast_reviewer import ASTSecurityLinter
 
 
-REPOS = [
-    ("bottlepy/bottle", "/tmp/eval_repos/bottle"),
-    ("encode/starlette", "/tmp/eval_repos/starlette"),
-    ("pallets/flask", "/tmp/eval_repos/flask"),
-    ("psf/requests", "/tmp/eval_repos/requests"),
+DEFAULT_REPOS_DIR = Path(
+    os.environ.get("EVAL_REPOS_DIR", str(Path(tempfile.gettempdir()) / "eval_repos"))
+)
+DEFAULT_OUTPUT_FILE = Path(
+    os.environ.get(
+        "EVAL_OUTPUT_FILE",
+        str(Path(tempfile.gettempdir()) / "real_world_eval_results.json"),
+    )
+)
+
+REPO_SPECS = [
+    ("bottlepy/bottle", "bottle"),
+    ("encode/starlette", "starlette"),
+    ("pallets/flask", "flask"),
+    ("psf/requests", "requests"),
 ]
 
 
@@ -89,6 +101,23 @@ def run_bandit(repo_dir: str) -> List[Dict[str, Any]]:
 
 
 def main():
+    parser = argparse.ArgumentParser(
+        description="Run Darkrai ASTSecurityLinter and Bandit across open-source Python repositories."
+    )
+    parser.add_argument(
+        "--repos-dir",
+        type=Path,
+        default=DEFAULT_REPOS_DIR,
+        help="Directory containing cloned evaluation repositories (default: <temp>/eval_repos or EVAL_REPOS_DIR).",
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=DEFAULT_OUTPUT_FILE,
+        help="Output JSON summary path (default: <temp>/real_world_eval_results.json or EVAL_OUTPUT_FILE).",
+    )
+    args = parser.parse_args()
+
     print("=" * 80)
     print("RUNNING REAL-WORLD AST EVALUATION")
     print("=" * 80)
@@ -101,7 +130,8 @@ def main():
         "all_bandit_findings": [],
     }
 
-    for repo_name, repo_path in REPOS:
+    for repo_name, repo_subdir in REPO_SPECS:
+        repo_path = str(args.repos_dir / repo_subdir)
         if not os.path.isdir(repo_path):
             print(f"Skipping {repo_name} (not found at {repo_path})")
             continue
@@ -143,10 +173,10 @@ def main():
             summary["all_bandit_findings"].append(f)
 
     # Save findings for inspection
-    out_file = "/tmp/real_world_eval_results.json"
-    with open(out_file, "w") as f:
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    with open(args.output, "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=2)
-    print(f"\nResults written to {out_file}")
+    print(f"\nResults written to {args.output}")
 
     print("\n" + "=" * 80)
     print("TOTAL FINDINGS SUMMARY")
