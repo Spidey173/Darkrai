@@ -2,7 +2,7 @@ import asyncio
 import json
 import logging
 from typing import List, Dict, Any, Optional
-from fastapi import APIRouter, Depends, Query, WebSocket, WebSocketDisconnect, status
+from fastapi import APIRouter, Body, Depends, Query, WebSocket, WebSocketDisconnect, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select, func
 from sqlalchemy.orm import selectinload
@@ -12,6 +12,7 @@ from backend.app.models.user import User
 from backend.app.models.event import WebhookEvent
 from backend.app.models.action_log import ActionLog
 from backend.app.models.repository import Repository
+from backend.app.schemas.dashboard import DLQReplayRequest
 from backend.app.services.queue import event_queue
 from backend.app.services.event_stream import stream_broker
 
@@ -120,19 +121,47 @@ async def get_recent_events(
 
 @router.get("/queue")
 async def get_queue_telemetry(
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
-    """Returns queue processing statistics for the authenticated operator."""
-    return await event_queue.get_queue_stats()
+    """
+    Returns queue telemetry for the authenticated operator.
+
+    Tenant-scoped metrics (`pending_events`, `dlq_events`, `queue_age_seconds`,
+    `total_enqueued`, `total_processed`, `total_retries`, `total_dlq`, `alerts`)
+    are queried from PostgreSQL strictly scoped to repositories owned by `current_user`.
+    Instance-wide operational metrics (`worker_id`, `backend`, `redis_persistence`,
+    `is_running`, `avg_latency_ms`, `p95_latency_ms`) are separated under `operational`
+    and contain no cross-tenant event volume or queue activity.
+    """
+    repos_query = await db.execute(
+        select(Repository.id).where(Repository.user_id == current_user.id)
+    )
+    repo_ids = [r for r, in repos_query.all()]
+    return await event_queue.get_tenant_queue_stats(
+        db=db,
+        repo_ids=repo_ids,
+        user_id=current_user.id,
+    )
 
 @router.post("/dlq/replay")
 async def replay_dead_letter_events(
-    payload: Optional[Dict[str, Any]] = None,
-    current_user: User = Depends(get_current_user)
+    payload: Optional[DLQReplayRequest] = Body(default=None),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ) -> Dict[str, Any]:
-    """Replays dead-letter queue events back into 'pending' status for re-processing."""
-    event_ids = payload.get("event_ids") if payload else None
-    replayed = await event_queue.replay_dlq(event_ids=event_ids)
+    """Replays dead-letter queue events scoped strictly to the authenticated user's repositories."""
+    repos_query = await db.execute(
+        select(Repository.id).where(Repository.user_id == current_user.id)
+    )
+    repo_ids = [r for r, in repos_query.all()]
+
+    event_ids = payload.event_ids if payload is not None else None
+    replayed = await event_queue.replay_dlq(
+        repo_ids=repo_ids,
+        event_ids=event_ids,
+        user_id=str(current_user.id),
+    )
     return {
         "status": "success",
         "replayed_count": replayed,

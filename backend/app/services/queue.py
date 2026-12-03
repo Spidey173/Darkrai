@@ -6,7 +6,7 @@ import time
 import socket
 import uuid
 from datetime import datetime, timezone, timedelta
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, Optional, List, Sequence
 from uuid import UUID
 
 try:
@@ -26,7 +26,7 @@ class EventQueue:
     - Explicit worker lease ownership & active lease renewal (heartbeat)
     - Concurrency-safe Transactional Outbox recovery scanner
     - Durable Redis backend with persistence checks & monitored in-memory fallback
-    - DLQ management, replay APIs, queue latency, and age alerting
+    - Tenant-scoped DLQ management, replay APIs, queue latency, and age alerting
     """
 
     QUEUE_KEY = "darkrai:queue:events"
@@ -44,7 +44,7 @@ class EventQueue:
         self._recovery_task: Optional[asyncio.Task] = None
         self._is_running: bool = False
         self._lock = asyncio.Lock()
-        
+
         # Operational telemetry and latency monitoring
         self._latency_samples: collections.deque = collections.deque(maxlen=100)
         self.metrics = {
@@ -80,7 +80,7 @@ class EventQueue:
                 socket_timeout=3.0
             )
             await client.ping()
-            
+
             # Inspect Redis persistence configuration
             persistence_status = "active"
             try:
@@ -109,7 +109,7 @@ class EventQueue:
             self._is_redis_available = False
             self._redis = None
             self.metrics["backend"] = "in_memory"
-            
+
             if settings.APP_ENV == "production" and not settings.EXECUTE_INLINE:
                 logger.critical("Production Redis connection failed: %s. In-memory queues cannot survive container restarts.", exc)
                 raise RuntimeError(
@@ -152,7 +152,7 @@ class EventQueue:
                 if not is_new:
                     logger.info("Redis idempotency hit for delivery %s. Skipping duplicate.", delivery_id)
                     return False
-                
+
                 await self._redis.lpush(self.QUEUE_KEY, json.dumps(item))
                 self.metrics["enqueued"] += 1
             except Exception as e:
@@ -265,7 +265,7 @@ class EventQueue:
                     duration_ms = round((time.perf_counter() - t0) * 1000, 2)
                     self._latency_samples.append(duration_ms)
                     self.metrics["processed"] += 1
-                    
+
                     await stream_broker.broadcast("queue:completed", {
                         "event_id": event_id,
                         "worker_id": self.worker_id,
@@ -274,7 +274,7 @@ class EventQueue:
                 except Exception as proc_err:
                     logger.error("Error processing event %s (attempt %d, worker %s): %s", event_id, retry_count + 1, self.worker_id, proc_err)
                     self.metrics["retries"] += 1
-                    
+
                     if retry_count + 1 < settings.MAX_EVENT_RETRIES:
                         item["retry_count"] = retry_count + 1
                         backoff_seconds = (2 ** retry_count) * 1.5
@@ -288,7 +288,7 @@ class EventQueue:
                             "next_attempt_in": backoff_seconds,
                             "error": str(proc_err)
                         }, level="WARNING")
-                        
+
                         await asyncio.sleep(backoff_seconds)
                         if self._is_redis_available and self._redis:
                             await self._redis.lpush(self.QUEUE_KEY, json.dumps(item))
@@ -298,7 +298,7 @@ class EventQueue:
                         item["failed_at"] = datetime.now(timezone.utc).isoformat()
                         item["final_error"] = str(proc_err)
                         self.metrics["dlq"] += 1
-                        
+
                         logger.critical("Event %s exceeded max retries. Routing to Dead-Letter Queue (DLQ).", event_id)
                         if self._is_redis_available and self._redis:
                             await self._redis.lpush(self.DLQ_KEY, json.dumps(item))
@@ -327,7 +327,7 @@ class EventQueue:
         from backend.app.db.session import async_session_maker
         from backend.app.models.event import WebhookEvent
         from backend.app.services.event_processor import process_webhook_event
-        from sqlalchemy import select, update, or_
+        from sqlalchemy import select, or_
 
         recovered = 0
         now = datetime.now(timezone.utc)
@@ -419,47 +419,171 @@ class EventQueue:
 
         return recovered
 
-    async def replay_dlq(self, event_ids: Optional[List[str]] = None) -> int:
+    async def _remove_ids_from_redis_dlq(self, target_str_ids: set[str]) -> None:
         """
-        Replays Dead-Letter Queue (DLQ) events by resetting their status to 'pending'.
-        Allows operators to re-run events after bugs are fixed or dependencies recover.
+        Safely removes only the specified event_ids from the Redis DLQ list (`darkrai:queue:dlq`).
+        Preserves all other tenants' entries and handles malformed entries or connection errors gracefully.
+        """
+        if not target_str_ids or not self._is_redis_available or not self._redis:
+            return
+
+        try:
+            raw_entries = await self._redis.lrange(self.DLQ_KEY, 0, -1)
+            if not raw_entries:
+                return
+
+            entries_to_remove: set[str] = set()
+            for raw_entry in raw_entries:
+                try:
+                    parsed = json.loads(raw_entry)
+                except (TypeError, ValueError):
+                    continue
+                if isinstance(parsed, dict) and str(parsed.get("event_id")) in target_str_ids:
+                    entries_to_remove.add(raw_entry)
+
+            for raw_entry in entries_to_remove:
+                await self._redis.lrem(self.DLQ_KEY, 0, raw_entry)
+        except Exception as redis_err:
+            logger.error(
+                "Failed to synchronize Redis DLQ after PostgreSQL replay (PostgreSQL state preserved): %s",
+                redis_err,
+            )
+
+    async def _collect_dlq_candidate_ids(self) -> set[UUID]:
+        """Collects valid UUID event_ids currently tracked in Redis or in-memory DLQ."""
+        candidate_ids: set[UUID] = set()
+        for item in self._memory_dlq:
+            raw_id = item.get("event_id") if isinstance(item, dict) else None
+            if raw_id:
+                try:
+                    candidate_ids.add(UUID(str(raw_id)))
+                except (TypeError, ValueError):
+                    continue
+
+        if self._is_redis_available and self._redis:
+            try:
+                raw_entries = await self._redis.lrange(self.DLQ_KEY, 0, -1)
+                for raw_entry in raw_entries:
+                    try:
+                        parsed = json.loads(raw_entry)
+                    except (TypeError, ValueError):
+                        continue
+                    raw_id = parsed.get("event_id") if isinstance(parsed, dict) else None
+                    if raw_id:
+                        try:
+                            candidate_ids.add(UUID(str(raw_id)))
+                        except (TypeError, ValueError):
+                            continue
+            except Exception as redis_err:
+                logger.warning("Could not inspect Redis DLQ candidates during replay: %s", redis_err)
+
+        return candidate_ids
+
+    async def replay_dlq(
+        self,
+        repo_ids: Optional[Sequence[UUID]] = None,
+        event_ids: Optional[Sequence[UUID]] = None,
+        user_id: Optional[str] = None,
+    ) -> int:
+        """
+        Replays Dead-Letter Queue (DLQ) events by resetting their status to 'pending',
+        strictly scoped to the caller's authorized repository IDs, and removes only the
+        replayed (or owned already-processed) event IDs from Redis and in-memory DLQs.
+        Never updates or deletes any rows/entries when repo_ids is empty or missing.
         """
         from backend.app.db.session import async_session_maker
         from backend.app.models.event import WebhookEvent
-        from sqlalchemy import update
+        from sqlalchemy import select, update
+
+        if not repo_ids:
+            logger.info("DLQ Replay: No accessible repositories provided; skipping replay.")
+            return 0
+
+        if event_ids is not None and len(event_ids) == 0:
+            logger.info("DLQ Replay: Explicit empty event_ids list provided; skipping replay.")
+            return 0
+
+        parsed_repo_ids = list(
+            dict.fromkeys(r if isinstance(r, UUID) else UUID(str(r)) for r in repo_ids)
+        )
+        parsed_event_ids = (
+            list(dict.fromkeys(i if isinstance(i, UUID) else UUID(str(i)) for i in event_ids))
+            if event_ids is not None
+            else None
+        )
 
         replayed = 0
+        eligible_ids: List[UUID] = []
+        stale_owned_ids: List[UUID] = []
         now = datetime.now(timezone.utc)
+
         async with async_session_maker() as session:
-            stmt = (
-                update(WebhookEvent)
-                .where(WebhookEvent.status.in_(["dlq", "failed"]))
+            eligible_stmt = select(WebhookEvent.id).where(
+                WebhookEvent.repository_id.in_(parsed_repo_ids),
+                WebhookEvent.status.in_(["dlq", "failed"]),
             )
-            if event_ids:
-                parsed_ids = [UUID(str(i)) for i in event_ids]
-                stmt = stmt.where(WebhookEvent.id.in_(parsed_ids))
+            if parsed_event_ids is not None:
+                eligible_stmt = eligible_stmt.where(WebhookEvent.id.in_(parsed_event_ids))
 
-            stmt = stmt.values(
-                status="pending",
-                retry_count=0,
-                worker_id=None,
-                lease_expires_at=None,
-                error_message=None,
-                updated_at=now
-            )
-            res = await session.execute(stmt)
-            await session.commit()
-            replayed = res.rowcount
+            eligible_res = await session.execute(eligible_stmt)
+            eligible_ids = [row[0] for row in eligible_res.all()]
 
-        # If in-memory DLQ has items, clear them
-        if not event_ids:
-            self._memory_dlq.clear()
+            if eligible_ids:
+                stmt = (
+                    update(WebhookEvent)
+                    .where(
+                        WebhookEvent.id.in_(eligible_ids),
+                        WebhookEvent.repository_id.in_(parsed_repo_ids),
+                        WebhookEvent.status.in_(["dlq", "failed"]),
+                    )
+                    .values(
+                        status="pending",
+                        retry_count=0,
+                        worker_id=None,
+                        lease_expires_at=None,
+                        error_message=None,
+                        updated_at=now,
+                    )
+                )
+                res = await session.execute(stmt)
+                await session.commit()
+                replayed = res.rowcount or 0
+
+            # Identify owned events already replayed/processed so stale DLQ entries can be cleaned idempotently
+            stale_lookup_ids: Optional[List[UUID]] = parsed_event_ids
+            if stale_lookup_ids is None and (self._memory_dlq or (self._is_redis_available and self._redis)):
+                dlq_candidates = await self._collect_dlq_candidate_ids()
+                eligible_set = set(eligible_ids)
+                remaining_candidates = [eid for eid in dlq_candidates if eid not in eligible_set]
+                stale_lookup_ids = remaining_candidates if remaining_candidates else []
+
+            if stale_lookup_ids:
+                stale_stmt = select(WebhookEvent.id).where(
+                    WebhookEvent.repository_id.in_(parsed_repo_ids),
+                    WebhookEvent.id.in_(stale_lookup_ids),
+                    WebhookEvent.status.notin_(["dlq", "failed"]),
+                )
+                stale_res = await session.execute(stale_stmt)
+                stale_owned_ids = [row[0] for row in stale_res.all()]
+
+        cleanup_str_ids = {str(eid) for eid in eligible_ids} | {str(eid) for eid in stale_owned_ids}
+
+        if cleanup_str_ids and self._memory_dlq:
+            self._memory_dlq = [
+                item for item in self._memory_dlq
+                if str(item.get("event_id")) not in cleanup_str_ids
+            ]
+
+        if cleanup_str_ids:
+            await self._remove_ids_from_redis_dlq(cleanup_str_ids)
 
         self.metrics["replayed"] += replayed
         logger.info("DLQ Replay: Successfully requeued %d dead-letter events for re-processing.", replayed)
-        await stream_broker.broadcast("queue:dlq_replayed", {
-            "replayed_count": replayed
-        })
+        await stream_broker.broadcast(
+            "queue:dlq_replayed",
+            {"replayed_count": replayed},
+            user_id=user_id,
+        )
         return replayed
 
     async def get_queue_depth(self) -> int:
@@ -510,8 +634,130 @@ class EventQueue:
             except asyncio.CancelledError:
                 break
 
+    @staticmethod
+    def _build_queue_alerts(queue_age: float, dlq_count: int) -> List[Dict[str, str]]:
+        """Builds operational alerts from queue lag and DLQ depth."""
+        alerts: List[Dict[str, str]] = []
+        if queue_age > 120.0:
+            alerts.append({"severity": "CRITICAL", "message": f"Queue age exceeded threshold: oldest event is {queue_age}s old."})
+        elif queue_age > 30.0:
+            alerts.append({"severity": "WARNING", "message": f"Queue lag detected: oldest event is {queue_age}s old."})
+
+        if dlq_count > 0:
+            alerts.append({"severity": "WARNING", "message": f"Dead-letter events present: {dlq_count} failed events awaiting replay."})
+        return alerts
+
+    def get_operational_metrics(self) -> Dict[str, Any]:
+        """
+        Returns instance-wide worker and queue engine operational metrics.
+        Contains NO tenant-specific event counts or activity volume.
+        """
+        samples = list(self._latency_samples)
+        avg_latency_ms = round(sum(samples) / len(samples), 1) if samples else 0.0
+        sorted_samples = sorted(samples)
+        p95_latency_ms = sorted_samples[int(len(sorted_samples) * 0.95)] if sorted_samples else 0.0
+        return {
+            "worker_id": self.worker_id,
+            "backend": self.metrics["backend"],
+            "redis_persistence": self.metrics["redis_persistence"],
+            "is_running": self._is_running,
+            "avg_latency_ms": avg_latency_ms,
+            "p95_latency_ms": p95_latency_ms,
+        }
+
+    async def get_tenant_queue_stats(
+        self,
+        db: Any,
+        repo_ids: Sequence[UUID],
+        user_id: Optional[UUID] = None,
+    ) -> Dict[str, Any]:
+        """
+        Returns dashboard queue telemetry strictly scoped to the caller's repositories.
+
+        - Tenant-scoped metrics (queried from PostgreSQL WebhookEvent for `repo_ids`):
+          `pending_events`, `dlq_events`, `queue_age_seconds`, `total_enqueued`,
+          `total_processed`, `total_retries`, `total_dlq`, `alerts`.
+        - Instance-wide operational metrics (global runtime metadata; no tenant volume):
+          `worker_id`, `backend`, `redis_persistence`, `is_running`,
+          `avg_latency_ms`, `p95_latency_ms`.
+        """
+        from backend.app.models.event import WebhookEvent
+        from backend.app.models.repository import Repository
+        from sqlalchemy import select, func
+
+        operational = self.get_operational_metrics()
+        pending_count = 0
+        dlq_count = 0
+        total_enqueued = 0
+        total_processed = 0
+        total_retries = 0
+        queue_age = 0.0
+
+        if repo_ids:
+            parsed_repo_ids = list(
+                dict.fromkeys(r if isinstance(r, UUID) else UUID(str(r)) for r in repo_ids)
+            )
+            stmt = (
+                select(
+                    func.count(WebhookEvent.id).label("total_enqueued"),
+                    func.count(WebhookEvent.id)
+                    .filter(WebhookEvent.status.in_(["pending", "retrying", "processing"]))
+                    .label("pending_events"),
+                    func.count(WebhookEvent.id)
+                    .filter(WebhookEvent.status.in_(["dlq", "failed"]))
+                    .label("dlq_events"),
+                    func.count(WebhookEvent.id)
+                    .filter(WebhookEvent.status == "completed")
+                    .label("total_processed"),
+                    func.coalesce(func.sum(WebhookEvent.retry_count), 0).label("total_retries"),
+                    func.min(WebhookEvent.created_at)
+                    .filter(WebhookEvent.status.in_(["pending", "retrying"]))
+                    .label("oldest_pending_at"),
+                )
+                .join(WebhookEvent.repository)
+                .where(WebhookEvent.repository_id.in_(parsed_repo_ids))
+            )
+            if user_id is not None:
+                stmt = stmt.where(Repository.user_id == user_id)
+
+            row = (await db.execute(stmt)).one()
+            total_enqueued = int(row.total_enqueued or 0)
+            pending_count = int(row.pending_events or 0)
+            dlq_count = int(row.dlq_events or 0)
+            total_processed = int(row.total_processed or 0)
+            total_retries = int(row.total_retries or 0)
+
+            oldest_pending = row.oldest_pending_at
+            if oldest_pending is not None:
+                if oldest_pending.tzinfo is None:
+                    oldest_pending = oldest_pending.replace(tzinfo=timezone.utc)
+                queue_age = round(
+                    max(0.0, (datetime.now(timezone.utc) - oldest_pending).total_seconds()),
+                    1,
+                )
+
+        alerts = self._build_queue_alerts(queue_age, dlq_count)
+        tenant_metrics = {
+            "pending_events": pending_count,
+            "dlq_events": dlq_count,
+            "queue_age_seconds": queue_age,
+            "total_enqueued": total_enqueued,
+            "total_processed": total_processed,
+            "total_retries": total_retries,
+            "total_dlq": dlq_count,
+            "alerts": alerts,
+        }
+
+        return {
+            **operational,
+            **tenant_metrics,
+            "scope": "tenant",
+            "operational": operational,
+            "tenant_metrics": tenant_metrics,
+        }
+
     async def get_queue_stats(self) -> Dict[str, Any]:
-        """Returns comprehensive runtime telemetry for operations and dashboard."""
+        """Returns global instance-wide runtime telemetry for internal operations."""
         pending_count = 0
         dlq_count = 0
         if self._is_redis_available and self._redis:
@@ -526,40 +772,21 @@ class EventQueue:
             dlq_count = len(self._memory_dlq)
 
         queue_age = await self.get_queue_age_seconds()
-        
-        # Calculate latency metrics
-        samples = list(self._latency_samples)
-        avg_latency_ms = round(sum(samples) / len(samples), 1) if samples else 0.0
-        sorted_samples = sorted(samples)
-        p95_latency_ms = sorted_samples[int(len(sorted_samples) * 0.95)] if sorted_samples else 0.0
-
-        # Evaluate operational alerts
-        alerts = []
-        if queue_age > 120.0:
-            alerts.append({"severity": "CRITICAL", "message": f"Queue age exceeded threshold: oldest event is {queue_age}s old."})
-        elif queue_age > 30.0:
-            alerts.append({"severity": "WARNING", "message": f"Queue lag detected: oldest event is {queue_age}s old."})
-
-        if dlq_count > 0:
-            alerts.append({"severity": "WARNING", "message": f"Dead-letter events present: {dlq_count} failed events awaiting replay."})
+        operational = self.get_operational_metrics()
+        alerts = self._build_queue_alerts(queue_age, dlq_count)
 
         return {
-            "worker_id": self.worker_id,
-            "backend": self.metrics["backend"],
-            "redis_persistence": self.metrics["redis_persistence"],
-            "is_running": self._is_running,
+            **operational,
             "pending_events": pending_count,
             "dlq_events": dlq_count,
             "queue_age_seconds": queue_age,
-            "avg_latency_ms": avg_latency_ms,
-            "p95_latency_ms": p95_latency_ms,
             "total_enqueued": self.metrics["enqueued"],
             "total_processed": self.metrics["processed"],
             "total_retries": self.metrics["retries"],
             "total_dlq": self.metrics["dlq"],
             "total_recovered": self.metrics["recovered"],
             "total_replayed": self.metrics["replayed"],
-            "alerts": alerts
+            "alerts": alerts,
         }
 
 # Global singleton queue instance

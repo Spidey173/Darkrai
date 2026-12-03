@@ -318,7 +318,7 @@ async def test_cookie_csrf_protection_on_state_changing_routes(client: AsyncClie
 @pytest.mark.asyncio
 async def test_dlq_replay_endpoint(client: AsyncClient, db_session: AsyncSession):
     """
-    Verifies that dead-letter queue events can be replayed via the dashboard API.
+    Verifies that dead-letter queue events owned by the authenticated user can be replayed via the dashboard API.
     """
     user = User(
         github_user_id=171717,
@@ -329,11 +329,24 @@ async def test_dlq_replay_endpoint(client: AsyncClient, db_session: AsyncSession
     await db_session.commit()
     await db_session.refresh(user)
 
+    repo = Repository(
+        user_id=user.id,
+        github_repo_id=171799,
+        name="dlq-repo",
+        owner="dlq_user",
+        full_name="dlq_user/dlq-repo",
+        is_active=True
+    )
+    db_session.add(repo)
+    await db_session.commit()
+    await db_session.refresh(repo)
+
     token = create_session_token(str(user.id))
     headers = {"Authorization": f"Bearer {token}"}
 
-    # Create 2 dead-letter events
+    # Create 2 dead-letter events belonging to dlq_user's repository
     dlq_evt1 = WebhookEvent(
+        repository_id=repo.id,
         delivery_id=uuid.uuid4(),
         event_type="issues",
         payload={"issue": {"title": "Failed 1"}},
@@ -342,6 +355,7 @@ async def test_dlq_replay_endpoint(client: AsyncClient, db_session: AsyncSession
         error_message="Downstream failure"
     )
     dlq_evt2 = WebhookEvent(
+        repository_id=repo.id,
         delivery_id=uuid.uuid4(),
         event_type="pull_request",
         payload={"pull_request": {"title": "Failed 2"}},
@@ -357,7 +371,7 @@ async def test_dlq_replay_endpoint(client: AsyncClient, db_session: AsyncSession
     assert res.status_code == 200
     data = res.json()
     assert data["status"] == "success"
-    assert data["replayed_count"] >= 2
+    assert data["replayed_count"] == 2
 
     # Verify both events were reset to 'pending' with retry_count = 0
     await db_session.refresh(dlq_evt1)
