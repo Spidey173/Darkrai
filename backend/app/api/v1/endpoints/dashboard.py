@@ -38,12 +38,12 @@ async def get_dashboard_stats(
             "active_repositories": 0
         }
 
-    # Consolidated single query for total, completed, and failed counts
+    # Consolidated single query for total, completed, and failed/DLQ counts
     counts_query = await db.execute(
         select(
             func.count(WebhookEvent.id).label("total"),
             func.count(WebhookEvent.id).filter(WebhookEvent.status == "completed").label("successful"),
-            func.count(WebhookEvent.id).filter(WebhookEvent.status == "failed").label("failed")
+            func.count(WebhookEvent.id).filter(WebhookEvent.status.in_(["failed", "dlq"])).label("failed")
         ).where(WebhookEvent.repository_id.in_(repo_ids))
     )
     counts_row = counts_query.one()

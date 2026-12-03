@@ -2,8 +2,6 @@ from collections.abc import AsyncGenerator
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
 from backend.app.core.config import settings
 
-from sqlalchemy.pool import NullPool
-
 # Create database engine
 engine_kwargs = {"echo": False}
 if "sqlite" in settings.DATABASE_URL:

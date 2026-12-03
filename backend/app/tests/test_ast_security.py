@@ -277,3 +277,71 @@ def query_one_hop_mod(cursor, user_id):
     rep4 = ASTSecurityLinter.analyze_code(code_one_hop_mod, filename="one_hop_mod.py")
     assert rep4.is_safe is False
     assert any(f.rule_id == "AST_SEC_003_SQL_INJECTION" for f in rep4.findings)
+
+
+def test_unified_diff_syntax_error_fallback_detects_all_secret_patterns():
+    """
+    Regression test for Phase 2A: ensures the SyntaxError fallback loop checks
+    every pattern in SECRET_PATTERNS (not just the first pattern) across multiple lines.
+    """
+    fake_gh = "".join(["g", "h", "p", "_"]) + "A" * 36
+    fake_aws = "".join(["A", "K", "I", "A"]) + "0123456789ABCDEF"
+    fake_pem = "-----" + "BEGIN RSA " + "PRIVATE KEY" + "-----"
+    fake_slack = "https://" + "hooks.slack.com" + "/services/" + "T12345/B67890/abcdefghijkl"
+    fake_generic = 'api_key = "' + "z" * 28 + '"'
+
+    broken_diff = "\n".join([
+        "diff --git a/app/secrets_fragment.py b/app/secrets_fragment.py",
+        "--- a/app/secrets_fragment.py",
+        "+++ b/app/secrets_fragment.py",
+        "@@ -1,1 +1,6 @@",
+        "+def broken(:",
+        f"+    a = '{fake_gh}'",
+        f"+    b = '{fake_aws}'",
+        f"+    c = '{fake_pem}'",
+        f"+    d = '{fake_slack}'",
+        f"+    {fake_generic}",
+    ])
+
+    report = ASTSecurityLinter.analyze_code(broken_diff, filename="secrets_fragment.py")
+    assert report.is_safe is False
+    secret_messages = [f.message for f in report.findings if f.rule_id == "AST_SEC_005_HARDCODED_SECRET"]
+
+    assert any("GitHub Personal Access Token" in m for m in secret_messages)
+    assert any("AWS Access Key ID" in m for m in secret_messages)
+    assert any("Private Key Header" in m for m in secret_messages)
+    assert any("Slack Webhook URL" in m for m in secret_messages)
+    assert any("Hardcoded API Secret" in m for m in secret_messages)
+    assert len(secret_messages) == 5
+
+
+def test_consistent_severity_scoring_between_full_and_changed_lines():
+    """
+    Regression test for Phase 2B: ensures _score_findings applies identical weights
+    and safety verdicts in both full-file analysis and filter_to_changed_lines.
+    """
+    low_code = "from math import *\nx = 1\n"
+    full_low = ASTSecurityLinter.analyze_code(low_code, filename="low.py")
+    filtered_low = full_low.filter_to_changed_lines({1})
+    assert full_low.total_findings == 1
+    assert full_low.is_safe is True
+    assert full_low.risk_score == 5
+    assert filtered_low.is_safe is True
+    assert filtered_low.risk_score == 5
+
+    high_code = "import pickle\ndata = pickle.loads(raw)\n"
+    full_high = ASTSecurityLinter.analyze_code(high_code, filename="high.py")
+    filtered_high = full_high.filter_to_changed_lines({2})
+    assert full_high.is_safe is False
+    assert full_high.risk_score == 25
+    assert filtered_high.is_safe is False
+    assert filtered_high.risk_score == 25
+
+    crit_code = "import os\nos.system(cmd)\n"
+    full_crit = ASTSecurityLinter.analyze_code(crit_code, filename="crit.py")
+    filtered_crit = full_crit.filter_to_changed_lines({2})
+    assert full_crit.is_safe is False
+    assert full_crit.risk_score == 40
+    assert filtered_crit.is_safe is False
+    assert filtered_crit.risk_score == 40
+

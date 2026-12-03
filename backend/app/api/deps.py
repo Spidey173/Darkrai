@@ -15,7 +15,7 @@ async def get_current_user(
     request: Request,
     db: AsyncSession = Depends(get_db)
 ) -> User:
-    """Dependency validating the session JWT from cookie, Authorization header, or query param, and fetching the active User."""
+    """Dependency validating the session JWT from the HttpOnly session cookie or Authorization Bearer header and fetching the active User."""
     cookie_token = request.cookies.get("session_token")
     auth_header = request.headers.get("Authorization")
     is_bearer = bool(auth_header and auth_header.startswith("Bearer "))
@@ -41,11 +41,8 @@ async def get_current_user(
             )
 
     session_token = cookie_token
-    if not session_token:
-        if is_bearer:
-            session_token = auth_header[7:].strip()
-    if not session_token and request.method in ("GET", "HEAD"):
-        session_token = request.query_params.get("token")
+    if not session_token and is_bearer:
+        session_token = auth_header[7:].strip()
 
     if not session_token:
         raise HTTPException(

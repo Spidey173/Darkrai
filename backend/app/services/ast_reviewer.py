@@ -36,6 +36,26 @@ class Finding:
             "recommendation": self.recommendation
         }
 
+SEVERITY_WEIGHTS: Dict[str, int] = {
+    "CRITICAL": 40,
+    "HIGH": 25,
+    "MEDIUM": 10,
+    "LOW": 5,
+}
+
+
+def score_findings(findings: List[Finding]) -> Tuple[int, bool]:
+    """Computes capped risk_score (0-100) and safety verdict consistently across full, diff, and multi-file analysis."""
+    total_risk = sum(SEVERITY_WEIGHTS.get(f.severity, 5) for f in findings)
+    risk_score = min(100, total_risk)
+    is_safe = not any(f.severity in ("CRITICAL", "HIGH") for f in findings)
+    return risk_score, is_safe
+
+
+# Backward-compatible internal alias
+_score_findings = score_findings
+
+
 @dataclass
 class ASTAnalysisReport:
     filename: str
@@ -51,13 +71,10 @@ class ASTAnalysisReport:
         if not changed_lines:
             return self
         filtered_findings = [f for f in self.findings if f.line in changed_lines]
-        new_risk = min(100, sum(
-            40 if f.severity == "CRITICAL" else 20 if f.severity == "HIGH" else 10
-            for f in filtered_findings
-        ))
+        new_risk, is_safe = _score_findings(filtered_findings)
         return ASTAnalysisReport(
             filename=self.filename,
-            is_safe=len(filtered_findings) == 0,
+            is_safe=is_safe,
             risk_score=new_risk,
             total_findings=len(filtered_findings),
             findings=filtered_findings,
@@ -509,20 +526,17 @@ class ASTSecurityLinter:
                         for pattern, pattern_name, severity in SECRET_PATTERNS:
                             if re.search(pattern, line):
                                 all_findings.append(Finding(
-                                rule_id="AST_SEC_005_HARDCODED_SECRET",
-                                severity=severity,
-                                line=line_num,
-                                col=0,
-                                message=f"Hardcoded {pattern_name} pattern found in patch literal.",
-                                snippet=line.strip(),
-                                recommendation="Immediately rotate this secret and load via environment variables."
-                            ))
-                            break
+                                    rule_id="AST_SEC_005_HARDCODED_SECRET",
+                                    severity=severity,
+                                    line=line_num,
+                                    col=0,
+                                    message=f"Hardcoded {pattern_name} pattern found in patch literal.",
+                                    snippet=line.strip(),
+                                    recommendation="Immediately rotate this secret and load via environment variables."
+                                ))
+                                break
 
-            weights = {"CRITICAL": 40, "HIGH": 25, "MEDIUM": 10, "LOW": 5}
-            total_risk = sum(weights.get(f.severity, 5) for f in all_findings)
-            risk_score = min(100, total_risk)
-            is_safe = not any(f.severity in ("CRITICAL", "HIGH") for f in all_findings)
+            risk_score, is_safe = _score_findings(all_findings)
 
             return ASTAnalysisReport(
                 filename=filename,
@@ -561,11 +575,7 @@ class ASTSecurityLinter:
         visitor = _SecurityVisitor(lines)
         visitor.visit(tree)
 
-        weights = {"CRITICAL": 40, "HIGH": 25, "MEDIUM": 10, "LOW": 5}
-        total_risk = sum(weights.get(f.severity, 5) for f in visitor.findings)
-        risk_score = min(100, total_risk)
-
-        is_safe = not any(f.severity in ("CRITICAL", "HIGH") for f in visitor.findings)
+        risk_score, is_safe = _score_findings(visitor.findings)
 
         return ASTAnalysisReport(
             filename=filename,

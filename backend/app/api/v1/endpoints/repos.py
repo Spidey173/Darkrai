@@ -40,6 +40,8 @@ async def list_github_repositories(
                 "private": repo["private"],
             })
         return parsed_repos
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error("Failed to query user GitHub repos: %s", str(e), exc_info=True)
         raise HTTPException(
@@ -159,11 +161,13 @@ async def enable_repository_bot(
         await db.refresh(repo)
         return repo
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error("Failed to enable repository bot: %s", str(e), exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Failed to enable bot on GitHub: {str(e)}"
+            detail="Failed to enable bot on GitHub."
         )
 
 @router.post("/{id}/disable", response_model=RepositoryResponse)
@@ -198,11 +202,13 @@ async def disable_repository_bot(
         await db.refresh(repo)
         return repo
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error("Failed to disable repository bot: %s", str(e), exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Failed to disable bot: {str(e)}"
+            detail="Failed to disable bot on GitHub."
         )
 
 @router.delete("/{id}", status_code=status.HTTP_204_NO_CONTENT)

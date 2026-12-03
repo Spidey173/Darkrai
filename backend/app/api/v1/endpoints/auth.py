@@ -118,12 +118,11 @@ async def github_callback(
         )
 
     cookie_state = request.cookies.get(STATE_COOKIE_NAME)
-    # If a state cookie is present in the browser, it must strictly match the query parameter
-    if cookie_state and cookie_state != state:
-        logger.warning("OAuth state cookie mismatch detected (possible CSRF). Cookie: %s, State: %s", cookie_state, state)
+    if not cookie_state or not hmac.compare_digest(cookie_state, state):
+        logger.warning("OAuth state cookie missing or mismatched (possible CSRF).")
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="OAuth state verification failed: state cookie mismatch."
+            detail="OAuth state verification failed: missing or mismatched state cookie."
         )
 
     # 3. Exchange code for access tokens

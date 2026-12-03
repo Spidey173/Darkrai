@@ -18,7 +18,7 @@ from backend.app.models.user import User
 from backend.app.services.encryption import decrypt_token
 from backend.app.services.github_client import GitHubClient
 from backend.app.services.rule_engine import RuleEngine
-from backend.app.services.ast_reviewer import ASTSecurityLinter, ASTAnalysisReport, parse_changed_line_numbers
+from backend.app.services.ast_reviewer import ASTSecurityLinter, ASTAnalysisReport, parse_changed_line_numbers, score_findings
 from backend.app.services.ai_reviewer import AIReviewer
 from backend.app.services.event_stream import stream_broker
 from backend.app.utils.slack_url import (
@@ -273,14 +273,13 @@ def _build_ast_context(
 ) -> Dict[str, Any]:
     """Aggregates per-file AST reports (or inline body code) into rule evaluation context."""
     if all_file_reports:
-        total_findings = sum(r.total_findings for r in all_file_reports)
-        max_risk = max((r.risk_score for r in all_file_reports), default=0)
         all_findings = [f for r in all_file_reports for f in r.findings]
+        combined_risk, combined_safe = score_findings(all_findings)
         combined_report = ASTAnalysisReport(
             filename=f"PR #{number}",
-            is_safe=total_findings == 0,
-            risk_score=max_risk,
-            total_findings=total_findings,
+            is_safe=combined_safe,
+            risk_score=combined_risk,
+            total_findings=len(all_findings),
             findings=all_findings,
             analyzed_lines=sum(r.analyzed_lines for r in all_file_reports)
         )
@@ -362,6 +361,29 @@ async def _reconcile_in_progress_action(
     return False
 
 
+def render_slack_template(
+    template: str,
+    *,
+    number: Optional[int] = None,
+    title: Optional[str] = None,
+    repo: Optional[str] = None,
+) -> str:
+    """
+    Safely substitutes only the supported Slack placeholders ({number}, {title}, {repo})
+    using explicit string replacement. Unknown placeholders and braces remain literal text
+    and never raise KeyError/ValueError or evaluate expressions.
+    """
+    rendered = str(template or "")
+    replacements = {
+        "{number}": "" if number is None else str(number),
+        "{title}": "" if title is None else str(title),
+        "{repo}": "" if repo is None else str(repo),
+    }
+    for placeholder, replacement in replacements.items():
+        rendered = rendered.replace(placeholder, replacement)
+    return rendered
+
+
 async def _send_slack_notification(
     repository: Repository,
     action_value: str,
@@ -376,10 +398,11 @@ async def _send_slack_notification(
     validated_url = validate_slack_webhook_url(raw_slack_url)
     await verify_slack_host_resolves_public(validated_url)
 
-    formatted_message = action_value.format(
-        number=number or "",
+    formatted_message = render_slack_template(
+        action_value,
+        number=number,
         title=title,
-        repo=repository.full_name
+        repo=repository.full_name,
     )
 
     async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
@@ -468,8 +491,11 @@ async def _execute_ai_pr_review(
                     await GitHubClient.add_label_to_issue(
                         github_token, repository.owner, repository.name, number, lbl
                     )
-                except Exception:
-                    pass
+                except Exception as lbl_err:
+                    logger.warning(
+                        "Failed to apply AI review label '%s' on %s#%s (%s).",
+                        lbl, repository.full_name, number, type(lbl_err).__name__
+                    )
         except Exception as pr_post_err:
             logger.warning("Could not post AI review to GitHub: %s", pr_post_err)
 
@@ -503,8 +529,11 @@ async def _execute_auto_label_semantic(
                 await GitHubClient.add_label_to_issue(
                     github_token, repository.owner, repository.name, number, lbl
                 )
-            except Exception:
-                pass
+            except Exception as lbl_err:
+                logger.warning(
+                    "Failed to apply semantic label '%s' on %s#%s (%s).",
+                    lbl, repository.full_name, number, type(lbl_err).__name__
+                )
 
     await stream_broker.broadcast("labels:applied", {
         "event_id": str(event.id),
