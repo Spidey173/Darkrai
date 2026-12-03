@@ -1,22 +1,23 @@
+import importlib.util
 import logging
 import sys
 import types
 from pathlib import Path
 
-# Resolve absolute `backend.app.*` imports when running locally or on Vercel serverless (/var/task).
-# Vercel mounts `backend/` directly as `/var/task` (without a parent `backend/` package directory or
-# editable install), so this lightweight shim preserves `backend.app.*` imports across local, pytest,
-# Docker, and Vercel deployments without restructuring the deployment root.
-_backend_root = Path(__file__).resolve().parent.parent
-if str(_backend_root.parent) not in sys.path:
-    sys.path.insert(0, str(_backend_root.parent))
-if str(_backend_root) not in sys.path:
-    sys.path.insert(0, str(_backend_root))
+# Vercel serverless mounts `backend/` directly as `/var/task` without an editable install
+# or parent `backend/` package directory. Only install the fallback shim when `backend.app`
+# is not resolvable through standard packaging or PYTHONPATH.
+if importlib.util.find_spec("backend.app") is None:
+    _backend_root = Path(__file__).resolve().parent.parent
+    if str(_backend_root.parent) not in sys.path:
+        sys.path.insert(0, str(_backend_root.parent))
+    if str(_backend_root) not in sys.path:
+        sys.path.insert(0, str(_backend_root))
 
-if "backend" not in sys.modules:
-    _backend_pkg = types.ModuleType("backend")
-    _backend_pkg.__path__ = [str(_backend_root)]
-    sys.modules["backend"] = _backend_pkg
+    if "backend" not in sys.modules:
+        _backend_pkg = types.ModuleType("backend")
+        _backend_pkg.__path__ = [str(_backend_root)]
+        sys.modules["backend"] = _backend_pkg
 
 from fastapi import FastAPI, Request, status
 from fastapi.encoders import jsonable_encoder
@@ -131,7 +132,7 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
     logger.warning("Request validation failed: %s %s - Errors: %s", 
                    request.method, request.url.path, safe_errors)
     return JSONResponse(
-        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         content={
             "detail": "Validation error",
             "errors": safe_errors

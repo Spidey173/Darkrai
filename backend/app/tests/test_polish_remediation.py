@@ -282,7 +282,7 @@ async def test_repos_endpoints_preserve_github_http_exceptions(
     with patch(
         "backend.app.services.github_client.GitHubClient.create_webhook",
         new_callable=AsyncMock,
-        side_effect=HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Hook invalid"),
+        side_effect=HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Hook invalid"),
     ):
         res_enable = await client.post(f"/api/v1/repos/{repo.id}/enable", headers=headers)
         assert res_enable.status_code == 422
