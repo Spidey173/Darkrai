@@ -29,7 +29,7 @@ async def test_postgres_dialect_transactions_and_json_roundtrip(db_session: Asyn
     _require_postgres(db_session)
 
     user = User(
-        github_user_id=710001,
+        github_user_id=810001,
         github_username="pg_json_user",
         github_access_token_encrypted=encrypt_token("pg_tok_1"),
     )
@@ -38,7 +38,7 @@ async def test_postgres_dialect_transactions_and_json_roundtrip(db_session: Asyn
 
     repo = Repository(
         user_id=user.id,
-        github_repo_id=71000101,
+        github_repo_id=81000101,
         name="pg-json-repo",
         owner="pg_json_user",
         full_name="pg_json_user/pg-json-repo",
@@ -72,6 +72,10 @@ async def test_postgres_dialect_transactions_and_json_roundtrip(db_session: Asyn
     assert fetched.conditions == compound_conditions
     assert fetched.actions == [{"type": "ast_security_scan", "value": ""}]
 
+    for obj in (rule, repo, user):
+        await db_session.delete(obj)
+    await db_session.commit()
+
 
 @pytest.mark.postgres
 @pytest.mark.asyncio
@@ -83,7 +87,7 @@ async def test_postgres_skip_locked_concurrent_recovery_scan(db_session: AsyncSe
     _require_postgres(db_session)
 
     user = User(
-        github_user_id=710002,
+        github_user_id=810002,
         github_username="pg_lock_user",
         github_access_token_encrypted=encrypt_token("pg_tok_2"),
     )
@@ -92,7 +96,7 @@ async def test_postgres_skip_locked_concurrent_recovery_scan(db_session: AsyncSe
 
     repo = Repository(
         user_id=user.id,
-        github_repo_id=71000201,
+        github_repo_id=81000201,
         name="pg-lock-repo",
         owner="pg_lock_user",
         full_name="pg_lock_user/pg-lock-repo",
@@ -141,6 +145,10 @@ async def test_postgres_skip_locked_concurrent_recovery_scan(db_session: AsyncSe
     assert evt_pending.status == "completed"
     assert evt_expired.status == "completed"
 
+    for obj in (evt_pending, evt_expired, repo, user):
+        await db_session.delete(obj)
+    await db_session.commit()
+
 
 @pytest.mark.postgres
 @pytest.mark.asyncio
@@ -175,3 +183,6 @@ async def test_postgres_unique_delivery_id_integrity_error(db_session: AsyncSess
         )
     ).scalars().all()
     assert len(rows) == 1
+
+    await db_session.delete(evt1)
+    await db_session.commit()
