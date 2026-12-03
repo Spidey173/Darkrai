@@ -7,8 +7,6 @@ A durable GitHub webhook processor and Python AST security linter for engineerin
 
 ## Demo
 
-[Live Console (Vercel)](https://darkrai17.vercel.app/) — the landing page requires a configured backend (`BACKEND_URL`) for GitHub OAuth sign-in, or open `/dashboard?demo=1` (or set `NEXT_PUBLIC_DEMO_MODE=true`) for an explicit **read-only demo mode** using mock telemetry with all write actions disabled.
-
 ![Darkrai Observability Command Center](Demo/dashboard-overview.png)
 ![Darkrai Automation Rules](Demo/automation-rules.png)
 
@@ -36,8 +34,9 @@ cp .env.example .env
 docker compose up -d
 ```
 
-API runs on `http://localhost:8000` (Swagger UI at `http://localhost:8000/docs`).
-Docker Compose runs a one-shot `migrate` service (`alembic upgrade head`) before starting `api` and standalone `worker` services.
+Frontend runs on `http://localhost:3000` (or preview without GitHub OAuth via `http://localhost:3000/dashboard?demo=1`).
+Backend runs on `http://localhost:8000` (API at `http://localhost:8000/api/v1`, Swagger UI at `http://localhost:8000/docs`).
+Docker Compose runs a one-shot `migrate` service (`alembic upgrade head`) before starting `api`, standalone `worker`, and `frontend` services.
 
 ### Option B: Local Development & Tests
 
@@ -45,7 +44,7 @@ Docker Compose runs a one-shot `migrate` service (`alembic upgrade head`) before
 # 1. Backend virtual environment & pinned dependencies
 python3 -m venv .venv
 source .venv/bin/activate                  # Windows PowerShell: .\.venv\Scripts\Activate.ps1
-pip install -r backend/requirements.lock
+pip install -r backend/requirements.lock -r backend/requirements-dev.txt
 pip install --no-deps -e .
 pytest -c pytest.ini -v                    # run the backend test suite
 
@@ -59,9 +58,9 @@ npm run dev
 
 | Variable | Purpose | Default / Notes |
 | :--- | :--- | :--- |
-| `GITHUB_WEBHOOK_SECRET` | Verifies `X-Hub-Signature-256` on incoming webhooks and registers GitHub repo hooks | Required in production (min 16 chars) |
+| `GITHUB_WEBHOOK_SECRET` | Verifies `X-Hub-Signature-256` on incoming webhooks and registers GitHub repo hooks | Local dev fallback available; set a secret (min 16 chars) when testing webhooks |
 | `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | GitHub OAuth sign-in and repo management | Required for UI login |
-| `SECRET_KEY` / `ENCRYPTION_KEY` | JWT signing (min 32 chars) and Fernet token encryption | Required in production; dev fallbacks rejected in prod |
+| `SECRET_KEY` / `ENCRYPTION_KEY` | JWT signing (min 32 chars) and Fernet token encryption | Auto-uses local development fallbacks when `APP_ENV=development` |
 | `DATABASE_URL` / `REDIS_URL` | PostgreSQL and Redis connection strings | Pre-configured in `docker-compose.yml` |
 | `RUN_EMBEDDED_WORKER` | Enables in-process worker inside API lifespan | `false` (keep `false` when running standalone `worker`) |
 | `GEMINI_API_KEY` / `OPENAI_API_KEY` | Optional LLM-assisted PR review summaries (via `httpx` REST) | Optional; falls back to AST heuristic engine |
