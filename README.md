@@ -1,7 +1,6 @@
 # Darkrai
 
 [![CI](https://github.com/Spidey173/Darkrai/actions/workflows/ci.yml/badge.svg)](https://github.com/Spidey173/Darkrai/actions/workflows/ci.yml)
-[![Tests](https://img.shields.io/badge/tests-65%20passing-brightgreen)](backend/app/tests/)
 [![License](https://img.shields.io/badge/license-MIT-lightgrey)](LICENSE)
 
 A durable GitHub webhook processor and Python AST security linter for engineering teams automating PR security checks, issue triage, and Slack alerts.
@@ -22,27 +21,31 @@ A durable GitHub webhook processor and Python AST security linter for engineerin
 
 ## Tech Stack
 
-Python 3.12 · FastAPI · PostgreSQL · Redis · SQLAlchemy · Alembic · Next.js 15 · TypeScript · Docker
+Python 3.12 · FastAPI · PostgreSQL · Redis · SQLAlchemy · Alembic · Next.js 15 · TypeScript · Vitest · Docker
 
 ## Quick Start
 
 ```bash
 git clone https://github.com/Spidey173/Darkrai.git && cd Darkrai
 cp .env.example .env
+# Set strong SECRET_KEY, ENCRYPTION_KEY, and GITHUB_WEBHOOK_SECRET in .env before starting Docker Compose
 docker compose up -d
 cd frontend && npm install && npm run dev   # optional: web console on :3000
-pytest -c pytest.ini backend/app/tests -v    # optional: run 65 backend tests
+pytest -c pytest.ini -v                     # optional: run 89 backend tests
+cd frontend && npm test                     # optional: run 16 frontend tests
 ```
 
 API runs on `http://localhost:8000` (Swagger UI at `http://localhost:8000/docs`).
+Docker Compose runs a one-shot `migrate` service (`alembic upgrade head`) before starting `api` and standalone `worker` services.
 
 | Variable | Purpose | Default / Notes |
 | :--- | :--- | :--- |
-| `GITHUB_WEBHOOK_SECRET` | Verifies `X-Hub-Signature-256` on incoming webhooks | Dev fallback set in `docker-compose.yml` |
+| `GITHUB_WEBHOOK_SECRET` | Verifies `X-Hub-Signature-256` on incoming webhooks and registers GitHub repo hooks | Required in production (min 16 chars) |
 | `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | GitHub OAuth sign-in and repo management | Required for UI login |
-| `SECRET_KEY` / `ENCRYPTION_KEY` | JWT signing and Fernet token encryption | Required in production; dev defaults provided |
+| `SECRET_KEY` / `ENCRYPTION_KEY` | JWT signing (min 32 chars) and Fernet token encryption | Required in production; dev fallbacks rejected in prod |
 | `DATABASE_URL` / `REDIS_URL` | PostgreSQL and Redis connection strings | Pre-configured in `docker-compose.yml` |
-| `GEMINI_API_KEY` / `OPENAI_API_KEY` | Optional LLM-assisted PR review summaries | Optional |
+| `RUN_EMBEDDED_WORKER` | Enables in-process worker inside API lifespan | `false` (keep `false` when running standalone `worker`) |
+| `GEMINI_API_KEY` / `OPENAI_API_KEY` | Optional LLM-assisted PR review summaries (via `httpx` REST) | Optional; falls back to AST heuristic engine |
 | `BACKEND_URL` | Backend URL used by Next.js `/api/*` rewrites | `http://localhost:8000` |
 
 ## Architecture

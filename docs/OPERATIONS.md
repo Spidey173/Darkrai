@@ -112,6 +112,8 @@ To prevent duplicate side effects (e.g. duplicate GitHub PR comments or duplicat
 
 ## 5. PostgreSQL Migrations & Backup Procedures
 
+In production (`APP_ENV=production`), `Base.metadata.create_all` is disabled. Alembic is the sole schema migration authority, and `docker-compose.yml` runs a dedicated one-shot `migrate` service (`alembic upgrade head`) before `api` and `worker` containers start.
+
 ### Applying Migrations:
 ```bash
 cd backend
