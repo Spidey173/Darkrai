@@ -2,15 +2,10 @@ import argparse
 import asyncio
 import logging
 import os
-import sys
-from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
 from cryptography.fernet import Fernet, InvalidToken
 from sqlalchemy import select
-
-# Ensure project root is on sys.path when invoked as `python3 -m backend.app.scripts.rotate_encryption_key`
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent.parent))
 
 from backend.app.db.session import async_session_maker
 from backend.app.models.repository import Repository

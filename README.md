@@ -46,6 +46,7 @@ Docker Compose runs a one-shot `migrate` service (`alembic upgrade head`) before
 python3 -m venv .venv
 source .venv/bin/activate                  # Windows PowerShell: .\.venv\Scripts\Activate.ps1
 pip install -r backend/requirements.lock
+pip install --no-deps -e .
 pytest -c pytest.ini -v                    # run the backend test suite
 
 # 2. Frontend console (http://localhost:3000)

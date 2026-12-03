@@ -8,13 +8,9 @@ import argparse
 import json
 import os
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
 from typing import Any, Dict, List
-
-# Add repo root to sys.path
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from backend.app.services.ast_reviewer import ASTSecurityLinter
 

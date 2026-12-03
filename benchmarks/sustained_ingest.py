@@ -21,13 +21,10 @@ import json
 import os
 import platform
 import subprocess
-import sys
 import time
 import uuid
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
-
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import httpx
 

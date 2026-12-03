@@ -53,3 +53,5 @@ Thumbs.db
 coverage.xml
 htmlcov/
 frontend/coverage/
+*.egg-info/
+dist/

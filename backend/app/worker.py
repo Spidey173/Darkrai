@@ -1,11 +1,6 @@
 import asyncio
 import logging
 import signal
-import sys
-from pathlib import Path
-
-# Add project root directory to path to resolve backend package imports
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
 from backend.app.core.logging import setup_logging
 from backend.app.services.event_stream import stream_broker

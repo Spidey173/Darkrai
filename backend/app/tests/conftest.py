@@ -1,12 +1,7 @@
 import asyncio
 import os
-import sys
 import tempfile
-from pathlib import Path
 from typing import AsyncGenerator
-
-# Add project root directory to path to resolve backend imports
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent.parent))
 
 import pytest
 import httpx

@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "darkrai"
+version = "1.0.0"
+description = "Durable GitHub webhook processor and Python AST security linter."
+readme = "README.md"
+requires-python = ">=3.11"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["backend*"]
+exclude = ["frontend*", "docs*", "Demo*", "benchmarks*", "scripts*"]
