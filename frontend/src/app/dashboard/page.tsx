@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, useRef } from 'react';
+import { useEffect, useState, useRef, useCallback } from 'react';
 import {
   Activity,
   CheckCircle,
@@ -10,14 +10,15 @@ import {
   ChevronDown,
   Terminal,
   ShieldAlert,
-  ShieldCheck,
   Server,
   Layers,
   Sparkles,
   RefreshCw,
   Trash2,
+  RotateCcw,
 } from 'lucide-react';
 import styles from '../../styles/dashboard.module.css';
+import { apiFetch, readApiError } from '../../lib/api';
 
 interface StatMetrics {
   total_events: number;
@@ -112,20 +113,28 @@ export default function OverviewPage() {
   const [events, setEvents] = useState<WebhookEventAudit[]>([]);
   const [loading, setLoading] = useState(true);
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  
+
+  // DLQ replay state
+  const [selectedDlqIds, setSelectedDlqIds] = useState<string[]>([]);
+  const [isReplaying, setIsReplaying] = useState(false);
+  const [replayNotice, setReplayNotice] = useState<{
+    type: 'success' | 'error';
+    message: string;
+  } | null>(null);
+
   // Real-time terminal state
   const [logs, setLogs] = useState<LogMessage[]>([]);
   const [filter, setFilter] = useState<string>('all');
   const [isLiveConnected, setIsLiveConnected] = useState<boolean>(false);
   const terminalEndRef = useRef<HTMLDivElement>(null);
 
-  const fetchTelemetry = async () => {
+  const fetchTelemetry = useCallback(async () => {
     try {
       const [statsRes, eventsRes, queueRes, logsRes] = await Promise.all([
-        fetch('/api/v1/dashboard/stats'),
-        fetch('/api/v1/dashboard/events?limit=15'),
-        fetch('/api/v1/dashboard/queue'),
-        fetch('/api/v1/dashboard/logs'),
+        apiFetch('/api/v1/dashboard/stats'),
+        apiFetch('/api/v1/dashboard/events?limit=15'),
+        apiFetch('/api/v1/dashboard/queue'),
+        apiFetch('/api/v1/dashboard/logs'),
       ]);
       if (statsRes.ok) {
         const statsData = await statsRes.json();
@@ -137,7 +146,14 @@ export default function OverviewPage() {
 
       if (eventsRes.ok) {
         const eventsData = await eventsRes.json();
-        setEvents(eventsData.events || []);
+        const loadedEvents: WebhookEventAudit[] = eventsData.events || [];
+        setEvents(loadedEvents);
+        const replayableIds = new Set(
+          loadedEvents
+            .filter((ev) => ev.status === 'dlq' || ev.status === 'failed')
+            .map((ev) => ev.id)
+        );
+        setSelectedDlqIds((prev) => prev.filter((id) => replayableIds.has(id)));
       }
 
       if (queueRes.ok) {
@@ -159,6 +175,60 @@ export default function OverviewPage() {
       setIsLiveConnected(false);
     } finally {
       setLoading(false);
+    }
+  }, []);
+
+  const toggleSelectDlqEvent = (eventId: string) => {
+    setSelectedDlqIds((prev) =>
+      prev.includes(eventId) ? prev.filter((id) => id !== eventId) : [...prev, eventId]
+    );
+  };
+
+  const handleReplayDlq = async () => {
+    if (isReplaying) return;
+    setIsReplaying(true);
+    setReplayNotice(null);
+
+    const requestBody =
+      selectedDlqIds.length > 0 ? { event_ids: selectedDlqIds } : {};
+
+    try {
+      const res = await apiFetch('/api/v1/dashboard/dlq/replay', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(requestBody),
+      });
+
+      if (!res.ok) {
+        const detail = await readApiError(
+          res,
+          'Failed to replay dead-letter queue events.'
+        );
+        setReplayNotice({ type: 'error', message: detail });
+        return;
+      }
+
+      const data = await res.json().catch(() => null);
+
+      const count = typeof data?.replayed_count === 'number' ? data.replayed_count : 0;
+      setReplayNotice({
+        type: 'success',
+        message:
+          count > 0
+            ? `Successfully requeued ${count} dead-letter event${count === 1 ? '' : 's'} for processing.`
+            : 'No eligible dead-letter events found to replay.',
+      });
+      setSelectedDlqIds([]);
+      await fetchTelemetry();
+    } catch {
+      setReplayNotice({
+        type: 'error',
+        message: 'Network error while attempting to replay dead-letter events.',
+      });
+    } finally {
+      setIsReplaying(false);
     }
   };
 
@@ -182,7 +252,7 @@ export default function OverviewPage() {
     let isCancelled = false;
 
     const startSSE = () => {
-      if (isCancelled) return;
+      if (isCancelled || typeof EventSource === 'undefined') return;
       try {
         eventSource = new EventSource('/api/v1/dashboard/stream');
         eventSource.onopen = () => setIsLiveConnected(true);
@@ -203,7 +273,7 @@ export default function OverviewPage() {
     };
 
     // Try WebSocket connection first; fallback to Server-Sent Events (SSE)
-    if (typeof window !== 'undefined') {
+    if (typeof window !== 'undefined' && typeof WebSocket !== 'undefined') {
       try {
         const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
         const wsUrl = `${protocol}//${window.location.host}/api/v1/dashboard/ws`;
@@ -245,11 +315,11 @@ export default function OverviewPage() {
       if (ws) ws.close();
       if (eventSource) eventSource.close();
     };
-  }, []);
+  }, [fetchTelemetry]);
 
   // Auto-scroll terminal on new log
   useEffect(() => {
-    if (terminalEndRef.current) {
+    if (terminalEndRef.current && typeof terminalEndRef.current.scrollIntoView === 'function') {
       terminalEndRef.current.scrollIntoView({ behavior: 'smooth' });
     }
   }, [logs]);
@@ -257,7 +327,8 @@ export default function OverviewPage() {
   const getChipClass = (status: string) => {
     switch (status) {
       case 'completed': return styles.chipCompleted;
-      case 'failed':    return styles.chipFailed;
+      case 'failed':
+      case 'dlq':       return styles.chipFailed;
       case 'processing': return styles.chipProcessing;
       default:          return styles.chipPending;
     }
@@ -311,8 +382,23 @@ export default function OverviewPage() {
             Real-time distributed webhook queue, AST security scanner, and AI PR reviewer
           </p>
         </div>
-        <div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
           <button
+            type="button"
+            onClick={handleReplayDlq}
+            disabled={isReplaying}
+            className={`${styles.btn} ${styles.btnPrimary}`}
+            style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '6px 12px' }}
+          >
+            <RotateCcw size={14} aria-hidden="true" />
+            {isReplaying
+              ? 'Replaying DLQ…'
+              : selectedDlqIds.length > 0
+              ? `Replay Selected (${selectedDlqIds.length})`
+              : 'Replay DLQ'}
+          </button>
+          <button
+            type="button"
             onClick={fetchTelemetry}
             className={styles.terminalClearButton}
             style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '6px 12px' }}
@@ -321,6 +407,25 @@ export default function OverviewPage() {
           </button>
         </div>
       </div>
+
+      {replayNotice && (
+        <div
+          role={replayNotice.type === 'error' ? 'alert' : 'status'}
+          className={replayNotice.type === 'error' ? styles.alertError : styles.sectionCard}
+          style={
+            replayNotice.type === 'success'
+              ? {
+                  padding: '12px 16px',
+                  marginBottom: '16px',
+                  borderColor: 'rgba(34, 197, 94, 0.4)',
+                  color: '#4ade80',
+                }
+              : { marginBottom: '16px' }
+          }
+        >
+          {replayNotice.message}
+        </div>
+      )}
 
       {/* ── Stats grid ────────────────────────────── */}
       <section className={styles.statsGrid} aria-label="Metrics summary">
@@ -517,40 +622,58 @@ export default function OverviewPage() {
           >
             {events.map((event) => {
               const isExpanded = expandedId === event.id;
+              const isReplayable = event.status === 'dlq' || event.status === 'failed';
+              const isSelected = selectedDlqIds.includes(event.id);
               return (
                 <div key={event.id} className={styles.eventRow} role="listitem">
-                  {/* Clickable header row */}
-                  <button
-                    className={styles.eventHeader}
-                    onClick={() => setExpandedId(isExpanded ? null : event.id)}
-                    aria-expanded={isExpanded}
-                    aria-controls={`event-detail-${event.id}`}
-                  >
-                    <div className={styles.eventMeta}>
-                      <span className={`${styles.chip} ${getChipClass(event.status)}`}>
-                        <span className={styles.chipDot} aria-hidden="true" />
-                        {event.status}
-                      </span>
-                      <span className={styles.eventType}>
-                        {event.event_type.toUpperCase()}
-                        {event.action ? ` · ${event.action}` : ''}
-                      </span>
-                      <span className={styles.eventTime}>
-                        {formatRelativeTime(event.created_at)}
-                      </span>
-                    </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                      <span className={styles.eventId}>
-                        {String(event.delivery_id).slice(0, 8)}…
-                      </span>
-                      <span
-                        className={`${styles.expandChevron} ${isExpanded ? styles.expandChevronOpen : ''}`}
-                        aria-hidden="true"
+                  <div style={{ display: 'flex', alignItems: 'center', width: '100%' }}>
+                    {isReplayable && (
+                      <label
+                        style={{ paddingLeft: '14px', display: 'inline-flex', alignItems: 'center', cursor: 'pointer' }}
+                        title="Select failed/DLQ event for replay"
                       >
-                        <ChevronDown size={16} />
-                      </span>
-                    </div>
-                  </button>
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          onChange={() => toggleSelectDlqEvent(event.id)}
+                          aria-label={`Select event ${event.id} for DLQ replay`}
+                        />
+                      </label>
+                    )}
+                    {/* Clickable header row */}
+                    <button
+                      className={styles.eventHeader}
+                      onClick={() => setExpandedId(isExpanded ? null : event.id)}
+                      aria-expanded={isExpanded}
+                      aria-controls={`event-detail-${event.id}`}
+                      style={{ flex: 1 }}
+                    >
+                      <div className={styles.eventMeta}>
+                        <span className={`${styles.chip} ${getChipClass(event.status)}`}>
+                          <span className={styles.chipDot} aria-hidden="true" />
+                          {event.status}
+                        </span>
+                        <span className={styles.eventType}>
+                          {event.event_type.toUpperCase()}
+                          {event.action ? ` · ${event.action}` : ''}
+                        </span>
+                        <span className={styles.eventTime}>
+                          {formatRelativeTime(event.created_at)}
+                        </span>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                        <span className={styles.eventId}>
+                          {String(event.delivery_id).slice(0, 8)}…
+                        </span>
+                        <span
+                          className={`${styles.expandChevron} ${isExpanded ? styles.expandChevronOpen : ''}`}
+                          aria-hidden="true"
+                        >
+                          <ChevronDown size={16} />
+                        </span>
+                      </div>
+                    </button>
+                  </div>
 
                   {/* Expandable detail panel */}
                   {isExpanded && (

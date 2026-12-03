@@ -5,6 +5,7 @@ import { useRouter, usePathname } from 'next/navigation';
 import Link from 'next/link';
 import { Flame, LayoutDashboard, GitFork, LogOut, User } from 'lucide-react';
 import styles from '../../styles/dashboard.module.css';
+import { apiFetch } from '../../lib/api';
 
 interface UserProfile {
   github_username: string;
@@ -34,7 +35,7 @@ export default function DashboardLayout({
       // ignore storage errors
     }
 
-    fetch('/api/v1/auth/me')
+    apiFetch('/api/v1/auth/me')
       .then((res) => {
         if (!res.ok) {
           try { sessionStorage.removeItem('darkrai_user'); } catch {}
@@ -59,7 +60,7 @@ export default function DashboardLayout({
   const handleLogout = async () => {
     try {
       try { sessionStorage.removeItem('darkrai_user'); } catch {}
-      const res = await fetch('/api/v1/auth/logout', { method: 'POST' });
+      const res = await apiFetch('/api/v1/auth/logout', { method: 'POST' });
       if (res.ok) router.replace('/');
     } catch (e) {
       console.error('Logout failed:', e);
@@ -83,9 +84,10 @@ export default function DashboardLayout({
     return 'Dashboard';
   };
 
-  const initials = user?.github_username
-    ? user.github_username.slice(0, 2).toUpperCase()
-    : 'CF';
+  const trimmedUsername = user?.github_username?.trim();
+  const initials = trimmedUsername
+    ? trimmedUsername.slice(0, 2).toUpperCase()
+    : 'DK';
 
   return (
     <div className={styles.shell}>
