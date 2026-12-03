@@ -64,6 +64,10 @@ jobs:
         working-directory: frontend
         run: npm run lint
 
+      - name: Run Frontend Tests
+        working-directory: frontend
+        run: npm test
+
       - name: Build Next.js 15 Application
         working-directory: frontend
         run: npm run build
