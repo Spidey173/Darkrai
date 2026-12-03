@@ -8,13 +8,17 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
 from backend.app.core.logging import setup_logging
+from backend.app.services.event_stream import stream_broker
 from backend.app.services.queue import event_queue
 
 setup_logging()
 logger = logging.getLogger("app.worker")
 
+
 async def run_worker():
     logger.info("Starting Darkrai Standalone Distributed Queue Worker (worker_id: %s)...", event_queue.worker_id)
+    # Publisher-only Redis Pub/Sub connection so worker broadcasts reach API WS/SSE clients
+    await stream_broker.start_pubsub(subscribe=False)
     await event_queue.start_worker()
 
     stop_event = asyncio.Event()
@@ -33,7 +37,9 @@ async def run_worker():
 
     await stop_event.wait()
     await event_queue.stop_worker()
+    await stream_broker.stop_pubsub()
     logger.info("Worker shutdown complete.")
+
 
 if __name__ == "__main__":
     try:

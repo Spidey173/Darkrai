@@ -3,7 +3,10 @@ import sys
 import types
 from pathlib import Path
 
-# Resolve absolute backend package imports when running locally or on Vercel (/var/task)
+# Resolve absolute `backend.app.*` imports when running locally or on Vercel serverless (/var/task).
+# Vercel mounts `backend/` directly as `/var/task` (without a parent `backend/` package directory or
+# editable install), so this lightweight shim preserves `backend.app.*` imports across local, pytest,
+# Docker, and Vercel deployments without restructuring the deployment root.
 _backend_root = Path(__file__).resolve().parent.parent
 if str(_backend_root.parent) not in sys.path:
     sys.path.insert(0, str(_backend_root.parent))
@@ -29,6 +32,7 @@ from backend.app.api.v1.router import api_router
 from backend.app.models.base import Base
 import backend.app.models  # Ensure all model tables registered
 from backend.app.db.session import engine
+from backend.app.services.event_stream import stream_broker
 from backend.app.services.queue import event_queue
 
 # Initialize structured logging configuration
@@ -54,14 +58,21 @@ async def lifespan(app: FastAPI):
             settings.APP_ENV,
         )
 
+    # Start Redis Pub/Sub subscriber bridge so worker broadcasts reach API WS/SSE clients
+    should_run_pubsub = bool(not settings.VERCEL and env not in ("test", "testing") and not settings.TESTING)
+    if should_run_pubsub:
+        await stream_broker.start_pubsub(subscribe=True)
+
     # Start embedded background worker only when explicitly enabled (never in serverless Vercel)
     should_run_embedded_worker = bool(settings.RUN_EMBEDDED_WORKER and not settings.VERCEL)
     if should_run_embedded_worker:
         await event_queue.start_worker()
     yield
-    # Graceful shutdown of embedded queue worker if started by this process
+    # Graceful shutdown of embedded queue worker and Pub/Sub bridge
     if should_run_embedded_worker:
         await event_queue.stop_worker()
+    if should_run_pubsub:
+        await stream_broker.stop_pubsub()
 
 # Instantiate FastAPI application
 app = FastAPI(
