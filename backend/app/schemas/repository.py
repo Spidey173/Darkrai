@@ -42,7 +42,6 @@ class RepositoryResponse(BaseModel):
     is_active: bool
     webhook_id: Optional[int] = None
     has_slack_webhook: bool = False
-    slack_webhook_url: Optional[str] = None
     created_at: datetime
     updated_at: datetime
 

@@ -1,6 +1,5 @@
 import ast
 import json
-import os
 import re
 from typing import Any, List, Union, Optional
 from pydantic import field_validator, model_validator
@@ -86,13 +85,11 @@ class Settings(BaseSettings):
     # Database config (defaults to local aiosqlite for zero-config startup and test isolation)
     DATABASE_URL: str = "sqlite+aiosqlite:///./darkrai.db"
 
-    # Serverless runtime detection (Vercel sets VERCEL=1)
-    VERCEL: bool = False
 
     # Execution mode configuration
     EXECUTE_INLINE: bool = False
     RUN_EMBEDDED_WORKER: bool = False
-    FRONTEND_URL: Optional[str] = None
+    FRONTEND_URL: Optional[str] = "http://localhost:3000"
     MAX_WEBHOOK_PAYLOAD_BYTES: int = 2 * 1024 * 1024  # 2MB request limit
 
     # Redis Queue config (defaults to standard Redis URL, with resilient async in-memory fallback)
@@ -104,8 +101,7 @@ class Settings(BaseSettings):
 
     BACKEND_CORS_ORIGINS: Union[str, List[str]] = [
         "http://localhost:3000",
-        "http://127.0.0.1:3000",
-        "https://darkrai17.vercel.app"
+        "http://127.0.0.1:3000"
     ]
 
     # External APIs (Optional for initial bootstrap, but present in config)
@@ -134,23 +130,7 @@ class Settings(BaseSettings):
     @classmethod
     def validate_webhook_base_url(cls, v: Any) -> str:
         val = str(v).strip() if v else ""
-        if not val or val == "http://localhost:8000":
-            prod_url = os.getenv("VERCEL_PROJECT_PRODUCTION_URL") or os.getenv("VERCEL_URL")
-            if prod_url:
-                return f"https://{prod_url}"
-            if os.getenv("VERCEL") or os.getenv("VERCEL_ENV"):
-                return "https://darkrai-backend.vercel.app"
         return val or "http://localhost:8000"
-
-    @field_validator("VERCEL", mode="before")
-    @classmethod
-    def validate_vercel(cls, v: Any) -> bool:
-        if isinstance(v, str):
-            if v.lower() in ("1", "true", "yes"):
-                return True
-            if not v.strip():
-                return bool(os.getenv("VERCEL_ENV") or os.getenv("VERCEL_URL"))
-        return bool(v)
 
     @field_validator("EXECUTE_INLINE", mode="before")
     @classmethod
@@ -158,12 +138,8 @@ class Settings(BaseSettings):
         if isinstance(v, str):
             if v.lower() in ("1", "true", "yes"):
                 return True
-            if v.lower() in ("0", "false", "no"):
+            if v.lower() in ("0", "false", "no", ""):
                 return False
-        if v is True:
-            return True
-        if bool(os.getenv("VERCEL") or os.getenv("VERCEL_ENV")):
-            return True
         return bool(v)
 
     @field_validator("RUN_EMBEDDED_WORKER", mode="before")
@@ -176,10 +152,16 @@ class Settings(BaseSettings):
                 return False
         return bool(v)
 
+    @property
+    def is_dev(self) -> bool:
+        """Returns True for local/development/testing environments where dev defaults apply."""
+        return (self.APP_ENV or "development").lower() in (
+            "development", "dev", "test", "testing", "local"
+        )
+
     @model_validator(mode="after")
     def validate_security_credentials(self) -> "Settings":
-        env = (self.APP_ENV or "development").lower()
-        is_dev = env in ("development", "dev", "test", "testing", "local")
+        is_dev = self.is_dev
 
         # Validate SECRET_KEY
         if not self.SECRET_KEY or self.SECRET_KEY.strip() in INSECURE_SECRET_KEYS:
@@ -228,9 +210,6 @@ class Settings(BaseSettings):
                     "Production startup aborted: GITHUB_WEBHOOK_SECRET must be at least 16 characters long."
                 )
 
-        if self.VERCEL:
-            self.EXECUTE_INLINE = True
-            self.RUN_EMBEDDED_WORKER = False
 
         return self
 

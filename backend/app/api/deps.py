@@ -77,11 +77,9 @@ async def get_current_user(
 async def get_current_user_ws(
     websocket: WebSocket,
 ) -> User:
-    """Authenticates a WebSocket connection using cookie or token query parameter."""
+    """Authenticates a WebSocket connection using the HttpOnly session cookie."""
     session_token = websocket.cookies.get("session_token")
-    if not session_token:
-        session_token = websocket.query_params.get("token")
-        
+
     if not session_token:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

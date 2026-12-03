@@ -417,6 +417,159 @@ async def test_label_failures_logged_without_crashing_ai_review_or_semantic_labe
             5, "secret_token_never_logged", repo, evt, str(repo.user_id)
         )
         assert sem_details["labels"]
+        assert sem_details["_action_failed"] is True
         assert "Failed to apply semantic label" in caplog.text
         assert "secret_token_never_logged" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_github_api_errors_record_failed_action_log(db_session: AsyncSession):
+    """
+    Verifies that GitHub API 403/500 errors during AST security scan, AI PR review,
+    or semantic auto-labeling record ActionLog.status == 'failed' with error details.
+    """
+    from sqlalchemy import select
+    from backend.app.models.action_log import ActionLog
+    from backend.app.models.rule import Rule
+    from backend.app.services.event_processor import _process_core
+
+    user = User(
+        github_user_id=950999,
+        github_username="gherr_user",
+        github_access_token_encrypted=encrypt_token("tok_gherr"),
+    )
+    db_session.add(user)
+    await db_session.flush()
+
+    repo = Repository(
+        user_id=user.id,
+        github_repo_id=95099901,
+        name="gherr-repo",
+        owner="gherr_user",
+        full_name="gherr_user/gherr-repo",
+        is_active=True,
+    )
+    db_session.add(repo)
+    await db_session.flush()
+
+    rule = Rule(
+        repository_id=repo.id,
+        name="Full PR Pipeline",
+        event_type="pull_request",
+        conditions={},
+        actions=[
+            {"type": "ast_security_scan", "value": ""},
+            {"type": "ai_pr_review", "value": ""},
+            {"type": "auto_label_semantic", "value": ""},
+        ],
+        is_active=True,
+    )
+    db_session.add(rule)
+    await db_session.flush()
+
+    evt = WebhookEvent(
+        repository_id=repo.id,
+        delivery_id=uuid.uuid4(),
+        event_type="pull_request",
+        action="opened",
+        payload={
+            "action": "opened",
+            "pull_request": {
+                "number": 42,
+                "title": "feat: add risky helper",
+                "body": "import os\nos.system(user_input)\n",
+                "head": {"sha": "abc123", "repo": None},
+            },
+        },
+        status="pending",
+    )
+    db_session.add(evt)
+    await db_session.commit()
+
+    with patch(
+        "backend.app.services.github_client.GitHubClient.fetch_pull_request_files",
+        new_callable=AsyncMock,
+        return_value=[],
+    ), patch(
+        "backend.app.services.github_client.GitHubClient.fetch_pull_request_diff",
+        new_callable=AsyncMock,
+        return_value="",
+    ), patch(
+        "backend.app.services.github_client.GitHubClient.add_comment_to_issue",
+        new_callable=AsyncMock,
+        side_effect=HTTPException(status_code=403, detail="GitHub comment forbidden"),
+    ), patch(
+        "backend.app.services.github_client.GitHubClient.add_label_to_issue",
+        new_callable=AsyncMock,
+        side_effect=HTTPException(status_code=500, detail="GitHub label error"),
+    ):
+        await _process_core(db_session, str(evt.id), event=None, repository=repo, owner_user=user)
+
+    logs = (
+        await db_session.execute(
+            select(ActionLog).where(ActionLog.webhook_event_id == evt.id)
+        )
+    ).scalars().all()
+    assert len(logs) == 3
+    for log in logs:
+        assert log.status == "failed"
+        assert "error" in log.details
+
+
+@pytest.mark.asyncio
+async def test_is_dev_cookie_local_env_and_ws_rejects_query_token(
+    client: AsyncClient, db_session: AsyncSession
+):
+    """
+    Verifies Settings.is_dev treats 'local' as dev (cookies Secure=False)
+    and get_current_user_ws ignores ?token= query parameter fallback.
+    """
+    from cryptography.fernet import Fernet
+    from starlette.requests import HTTPConnection
+    from backend.app.api.deps import get_current_user_ws
+    from backend.app.core.config import Settings, settings
+
+    local_settings = Settings(APP_ENV="local", _env_file=None)
+    assert local_settings.is_dev is True
+    prod_settings = Settings(
+        APP_ENV="production",
+        SECRET_KEY="p" * 40,
+        ENCRYPTION_KEY=Fernet.generate_key().decode("utf-8"),
+        GITHUB_WEBHOOK_SECRET="w" * 24,
+        _env_file=None,
+    )
+    assert prod_settings.is_dev is False
+
+    orig_env = settings.APP_ENV
+    try:
+        settings.APP_ENV = "local"
+        res_login = await client.get("/api/v1/auth/github/login", follow_redirects=False)
+        assert res_login.status_code == 307
+        set_cookie = "; ".join(res_login.headers.get_list("set-cookie"))
+        assert "oauth_state=" in set_cookie
+        assert "; secure" not in set_cookie.lower()
+    finally:
+        settings.APP_ENV = orig_env
+
+    user = User(
+        github_user_id=950998,
+        github_username="ws_cookie_only",
+        github_access_token_encrypted=encrypt_token("tok_ws"),
+    )
+    db_session.add(user)
+    await db_session.commit()
+    await db_session.refresh(user)
+    token = create_session_token(str(user.id))
+
+    scope = {
+        "type": "websocket",
+        "path": "/api/v1/dashboard/ws",
+        "query_string": f"token={token}".encode("utf-8"),
+        "headers": [],
+    }
+    fake_ws = HTTPConnection(scope)
+    with pytest.raises(HTTPException) as exc_info:
+        await get_current_user_ws(fake_ws)
+    assert exc_info.value.status_code == 401
+
 

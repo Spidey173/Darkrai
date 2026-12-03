@@ -65,7 +65,7 @@ async def github_login() -> RedirectResponse:
     redirect_response = RedirectResponse(url=github_url)
     
     # Securely store state in a short-lived HTTP-only cookie to prevent CSRF
-    is_dev = settings.APP_ENV == "development"
+    is_dev = settings.is_dev
     redirect_response.set_cookie(
         key=STATE_COOKIE_NAME,
         value=state,
@@ -76,7 +76,7 @@ async def github_login() -> RedirectResponse:
         path="/"  # Restrict scope of cookie globally
     )
     
-    # Prevent proxy caching of authorization redirect response on Vercel/CDNs
+    # Prevent proxy caching of authorization redirect response
     redirect_response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate, private"
     redirect_response.headers["Pragma"] = "no-cache"
     redirect_response.headers["Expires"] = "0"
@@ -194,7 +194,7 @@ async def github_callback(
     # 7. Create Session token and configure secure session cookie
     session_token = create_session_token(str(user.id))
     
-    is_dev = settings.APP_ENV == "development"
+    is_dev = settings.is_dev
     
     # Create redirection target to frontend (prioritizing FRONTEND_URL, then production CORS origins)
     redirect_target = "/dashboard"
@@ -203,7 +203,7 @@ async def github_callback(
     elif settings.BACKEND_CORS_ORIGINS:
         allowed = [str(o).rstrip("/") for o in settings.BACKEND_CORS_ORIGINS if str(o).startswith(("http://", "https://"))]
         non_local = [o for o in allowed if "localhost" not in o and "127.0.0.1" not in o]
-        if settings.APP_ENV != "development" and non_local:
+        if not is_dev and non_local:
             redirect_target = f"{non_local[0]}/dashboard"
         elif allowed:
             redirect_target = f"{allowed[0]}/dashboard"

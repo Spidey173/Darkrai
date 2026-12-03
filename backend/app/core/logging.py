@@ -42,7 +42,7 @@ def setup_logging() -> None:
             "console": {
                 "class": "logging.StreamHandler",
                 "stream": sys.stdout,
-                "formatter": "default" if settings.APP_ENV == "development" else "json",
+                "formatter": "default" if settings.is_dev else "json",
             }
         },
         "root": {
