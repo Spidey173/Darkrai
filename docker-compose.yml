@@ -6,13 +6,13 @@ services:
     ports:
       - "5433:5432"
     environment:
-      POSTGRES_USER: darkrai
-      POSTGRES_PASSWORD: darkrai_dev_password
-      POSTGRES_DB: darkrai
+      POSTGRES_USER: ${POSTGRES_USER:-darkrai}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-darkrai_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-darkrai}
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U darkrai -d darkrai"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-darkrai} -d ${POSTGRES_DB:-darkrai}"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -32,6 +32,26 @@ services:
       timeout: 5s
       retries: 5
 
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: darkrai-migrate
+    restart: "no"
+    working_dir: /app/backend
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      APP_ENV: ${APP_ENV:-production}
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://darkrai:darkrai_dev_password@postgres:5432/darkrai}
+      SECRET_KEY: ${SECRET_KEY:?SECRET_KEY must be set in environment or .env}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?ENCRYPTION_KEY must be set in environment or .env}
+      GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:?GITHUB_WEBHOOK_SECRET must be set in environment or .env}
+    healthcheck:
+      disable: true
+
   api:
     build:
       context: .
@@ -45,17 +65,24 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     environment:
-      APP_ENV: production
-      DATABASE_URL: postgresql+asyncpg://darkrai:darkrai_dev_password@postgres:5432/darkrai
-      REDIS_URL: redis://redis:6379/0
+      APP_ENV: ${APP_ENV:-production}
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://darkrai:darkrai_dev_password@postgres:5432/darkrai}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       USE_REDIS_QUEUE: "true"
       EXECUTE_INLINE: "false"
-      SECRET_KEY: "darkrai-dev-secret-key-32bytes-for-development"
-      ENCRYPTION_KEY: "DgMHhFBzYTgCBS_Y9pSwCl5_ObmQUmD1i528mpYdPTQ="
-      GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:-darkrai_dev_global_webhook_secret_placeholder}
-      WEBHOOK_BASE_URL: "http://localhost:8000"
-      FRONTEND_URL: "http://localhost:3000"
+      RUN_EMBEDDED_WORKER: "false"
+      SECRET_KEY: ${SECRET_KEY:?SECRET_KEY must be set in environment or .env}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?ENCRYPTION_KEY must be set in environment or .env}
+      GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:?GITHUB_WEBHOOK_SECRET must be set in environment or .env}
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
+      WEBHOOK_BASE_URL: ${WEBHOOK_BASE_URL:-http://localhost:8000}
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3000}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/api/v1/health"]
       interval: 15s
@@ -74,20 +101,24 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     environment:
-      APP_ENV: production
-      DATABASE_URL: postgresql+asyncpg://darkrai:darkrai_dev_password@postgres:5432/darkrai
-      REDIS_URL: redis://redis:6379/0
+      APP_ENV: ${APP_ENV:-production}
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://darkrai:darkrai_dev_password@postgres:5432/darkrai}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       USE_REDIS_QUEUE: "true"
       EXECUTE_INLINE: "false"
-      SECRET_KEY: "darkrai-dev-secret-key-32bytes-for-development"
-      ENCRYPTION_KEY: "DgMHhFBzYTgCBS_Y9pSwCl5_ObmQUmD1i528mpYdPTQ="
-      GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:-darkrai_dev_global_webhook_secret_placeholder}
-      WEBHOOK_BASE_URL: "http://localhost:8000"
+      RUN_EMBEDDED_WORKER: "false"
+      SECRET_KEY: ${SECRET_KEY:?SECRET_KEY must be set in environment or .env}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?ENCRYPTION_KEY must be set in environment or .env}
+      GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:?GITHUB_WEBHOOK_SECRET must be set in environment or .env}
+      WEBHOOK_BASE_URL: ${WEBHOOK_BASE_URL:-http://localhost:8000}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
     healthcheck:
       disable: true
 
 volumes:
   postgres_data:
   redis_data:
-

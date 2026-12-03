@@ -44,15 +44,26 @@ def sanitize_database_url(v: Any) -> str:
 
 DEV_FALLBACK_SECRET_KEY = "darkrai-dev-secret-key-32bytes-for-development"
 DEV_FALLBACK_ENCRYPTION_KEY = "DgMHhFBzYTgCBS_Y9pSwCl5_ObmQUmD1i528mpYdPTQ="
+DEV_FALLBACK_WEBHOOK_SECRET = "darkrai_dev_global_webhook_secret_placeholder"
+
 INSECURE_SECRET_KEYS = {
+    DEV_FALLBACK_SECRET_KEY,
     "change_me_to_a_secure_random_string",
     "secret",
     "password",
-    ""
+    "",
 }
 INSECURE_ENCRYPTION_KEYS = {
+    DEV_FALLBACK_ENCRYPTION_KEY,
     "change_me_to_32_urlsafe_base64_encoded_bytes=",
-    ""
+    "",
+}
+INSECURE_WEBHOOK_SECRETS = {
+    DEV_FALLBACK_WEBHOOK_SECRET,
+    "your_github_webhook_secret",
+    "change_me",
+    "secret",
+    "",
 }
 
 class Settings(BaseSettings):
@@ -80,6 +91,7 @@ class Settings(BaseSettings):
 
     # Execution mode configuration
     EXECUTE_INLINE: bool = False
+    RUN_EMBEDDED_WORKER: bool = False
     FRONTEND_URL: Optional[str] = None
     MAX_WEBHOOK_PAYLOAD_BYTES: int = 2 * 1024 * 1024  # 2MB request limit
 
@@ -154,13 +166,23 @@ class Settings(BaseSettings):
             return True
         return bool(v)
 
+    @field_validator("RUN_EMBEDDED_WORKER", mode="before")
+    @classmethod
+    def validate_run_embedded_worker(cls, v: Any) -> bool:
+        if isinstance(v, str):
+            if v.lower() in ("1", "true", "yes"):
+                return True
+            if v.lower() in ("0", "false", "no", ""):
+                return False
+        return bool(v)
+
     @model_validator(mode="after")
     def validate_security_credentials(self) -> "Settings":
         env = (self.APP_ENV or "development").lower()
         is_dev = env in ("development", "dev", "test", "testing", "local")
 
         # Validate SECRET_KEY
-        if not self.SECRET_KEY or self.SECRET_KEY in INSECURE_SECRET_KEYS:
+        if not self.SECRET_KEY or self.SECRET_KEY.strip() in INSECURE_SECRET_KEYS:
             if is_dev:
                 self.SECRET_KEY = DEV_FALLBACK_SECRET_KEY
             else:
@@ -174,7 +196,7 @@ class Settings(BaseSettings):
             )
 
         # Validate ENCRYPTION_KEY
-        if not self.ENCRYPTION_KEY or self.ENCRYPTION_KEY in INSECURE_ENCRYPTION_KEYS:
+        if not self.ENCRYPTION_KEY or self.ENCRYPTION_KEY.strip() in INSECURE_ENCRYPTION_KEYS:
             if is_dev:
                 self.ENCRYPTION_KEY = DEV_FALLBACK_ENCRYPTION_KEY
             else:
@@ -193,8 +215,22 @@ class Settings(BaseSettings):
             else:
                 raise ValueError(f"Production startup aborted: Invalid ENCRYPTION_KEY for Fernet cipher: {e}")
 
+        # Validate GITHUB_WEBHOOK_SECRET in production
+        if not is_dev:
+            webhook_secret = (self.GITHUB_WEBHOOK_SECRET or "").strip()
+            if not webhook_secret or webhook_secret in INSECURE_WEBHOOK_SECRETS:
+                raise ValueError(
+                    "Production startup aborted: GITHUB_WEBHOOK_SECRET is missing or using an insecure default. "
+                    "Set a strong GITHUB_WEBHOOK_SECRET (min 16 characters) in production."
+                )
+            if len(webhook_secret) < 16:
+                raise ValueError(
+                    "Production startup aborted: GITHUB_WEBHOOK_SECRET must be at least 16 characters long."
+                )
+
         if self.VERCEL:
             self.EXECUTE_INLINE = True
+            self.RUN_EMBEDDED_WORKER = False
 
         return self
 

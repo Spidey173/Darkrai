@@ -1,11 +1,11 @@
 import logging
-import secrets
 from typing import List
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from backend.app.api.deps import get_db, get_current_user
+from backend.app.core.config import settings
 from backend.app.models.user import User
 from backend.app.models.repository import Repository
 from backend.app.schemas.repository import (
@@ -80,11 +80,7 @@ async def connect_repository(
     if payload.slack_webhook_url and payload.slack_webhook_url.strip():
         encrypted_slack_url = encrypt_token(payload.slack_webhook_url.strip())
 
-    # 3. Generate random webhook signing secret
-    webhook_secret = secrets.token_hex(20)
-    encrypted_webhook_secret = encrypt_token(webhook_secret)
-
-    # 4. Save connected repository record
+    # 3. Save connected repository record (global GITHUB_WEBHOOK_SECRET is used for webhook registration & verification)
     new_repo = Repository(
         user_id=current_user.id,
         github_repo_id=payload.github_repo_id,
@@ -92,7 +88,7 @@ async def connect_repository(
         owner=payload.owner,
         full_name=payload.full_name,
         is_active=False,  # Start inactive until webhook registration is enabled
-        webhook_secret_encrypted=encrypted_webhook_secret,
+        webhook_secret_encrypted=None,
         slack_webhook_url_encrypted=encrypted_slack_url
     )
     db.add(new_repo)
@@ -141,11 +137,18 @@ async def enable_repository_bot(
     if repo.is_active and repo.webhook_id:
         return repo
 
+    webhook_secret = (settings.GITHUB_WEBHOOK_SECRET or "").strip()
+    if not webhook_secret:
+        logger.error("Cannot register GitHub webhook: GITHUB_WEBHOOK_SECRET is not configured.")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Webhook signing secret not configured."
+        )
+
     github_token = decrypt_token(current_user.github_access_token_encrypted)
-    webhook_secret = decrypt_token(repo.webhook_secret_encrypted)
 
     try:
-        # Create webhook on GitHub
+        # Create webhook on GitHub using the canonical global signing secret
         hook_id = await GitHubClient.create_webhook(
             github_token, repo.owner, repo.name, webhook_secret
         )

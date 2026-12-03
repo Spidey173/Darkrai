@@ -11,7 +11,6 @@ from backend.app.api.deps import get_db
 from backend.app.models.repository import Repository
 from backend.app.models.event import WebhookEvent
 from backend.app.utils.signature import verify_signature
-from backend.app.services.encryption import decrypt_token
 from backend.app.services.queue import event_queue
 from backend.app.services.event_stream import stream_broker
 from backend.app.core.config import settings

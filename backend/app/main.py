@@ -16,6 +16,7 @@ if "backend" not in sys.modules:
     sys.modules["backend"] = _backend_pkg
 
 from fastapi import FastAPI, Request, status
+from fastapi.encoders import jsonable_encoder
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
@@ -36,22 +37,30 @@ logger = logging.getLogger("app.main")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Verify/create database schema automatically on startup
-    is_testing = settings.TESTING or settings.APP_ENV in ("test", "testing")
-    if not is_testing:
+    # Only auto-create tables in local development; production/staging use Alembic migrations.
+    env = (settings.APP_ENV or "development").lower()
+    is_local_dev = env in ("development", "dev", "local") and not settings.TESTING
+    if is_local_dev:
         try:
             async with engine.begin() as conn:
                 await conn.run_sync(Base.metadata.create_all)
-            logger.info("Database schema verified for %s", sanitize_url(settings.DATABASE_URL))
+            logger.info("Development database schema initialized for %s", sanitize_url(settings.DATABASE_URL))
         except Exception as e:
-            logger.warning("Could not auto-create tables: %s", e)
+            logger.warning("Could not auto-create development tables: %s", e)
+    elif env not in ("test", "testing") and not settings.TESTING:
+        logger.info(
+            "Database schema managed via Alembic migrations for %s (APP_ENV=%s).",
+            sanitize_url(settings.DATABASE_URL),
+            settings.APP_ENV,
+        )
 
-    # Launch background distributed queue worker (disabled in serverless Vercel function)
-    if not settings.VERCEL:
+    # Start embedded background worker only when explicitly enabled (never in serverless Vercel)
+    should_run_embedded_worker = bool(settings.RUN_EMBEDDED_WORKER and not settings.VERCEL)
+    if should_run_embedded_worker:
         await event_queue.start_worker()
     yield
-    # Graceful shutdown of queue worker
-    if not settings.VERCEL:
+    # Graceful shutdown of embedded queue worker if started by this process
+    if should_run_embedded_worker:
         await event_queue.stop_worker()
 
 # Instantiate FastAPI application
@@ -107,13 +116,14 @@ async def http_exception_handler(request: Request, exc: StarletteHTTPException) 
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
     """Interceptors validation error responses and structures parameter errors."""
+    safe_errors = jsonable_encoder(exc.errors(), custom_encoder={Exception: str})
     logger.warning("Request validation failed: %s %s - Errors: %s", 
-                   request.method, request.url.path, exc.errors())
+                   request.method, request.url.path, safe_errors)
     return JSONResponse(
         status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
         content={
             "detail": "Validation error",
-            "errors": exc.errors()
+            "errors": safe_errors
         },
     )
 
