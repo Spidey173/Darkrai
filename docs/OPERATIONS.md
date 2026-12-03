@@ -148,8 +148,12 @@ alembic upgrade head
    ```bash
    python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
    ```
-2. Run Darkrai's key re-encryption rotation script across stored credentials (GitHub tokens and Slack webhook URLs):
+2. Run Darkrai's key re-encryption rotation script across stored credentials (GitHub OAuth tokens, legacy webhook secrets, and Slack webhook URLs). Use `--dry-run` first to verify every row decrypts cleanly before committing:
    ```bash
+   # Preview rotation without modifying the database
+   python3 -m backend.app.scripts.rotate_encryption_key --old-key <OLD_KEY> --new-key <NEW_KEY> --dry-run
+
+   # Commit atomic rotation (or pass OLD_ENCRYPTION_KEY / NEW_ENCRYPTION_KEY via env vars)
    python3 -m backend.app.scripts.rotate_encryption_key --old-key <OLD_KEY> --new-key <NEW_KEY>
    ```
 3. Update `ENCRYPTION_KEY` in production environment variables and deploy.
