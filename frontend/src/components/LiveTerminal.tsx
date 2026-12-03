@@ -2,7 +2,7 @@
 
 import { useEffect, useRef } from 'react';
 import { Terminal, Trash2 } from 'lucide-react';
-import styles from '../styles/dashboard.module.css';
+import styles from '../styles/terminal.module.css';
 
 export interface LogMessage {
   type: string;

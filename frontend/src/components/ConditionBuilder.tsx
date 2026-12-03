@@ -1,7 +1,8 @@
 'use client';
 
 import { Plus, SlidersHorizontal, X } from 'lucide-react';
-import styles from '../styles/dashboard.module.css';
+import dashboardStyles from '../styles/dashboard.module.css';
+import styles from '../styles/rules.module.css';
 
 export type SupportedOperator =
   | 'contains'
@@ -122,7 +123,7 @@ export default function ConditionBuilder({
   return (
     <>
       <div
-        className={styles.formGroup}
+        className={dashboardStyles.formGroup}
         style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}
       >
         <label className={styles.actionCheckLabel}>
@@ -155,14 +156,14 @@ export default function ConditionBuilder({
       </div>
 
       {conditionMode === 'simple' && (
-        <div className={styles.formGroup}>
-          <label htmlFor="keyword" className={styles.formLabel}>
+        <div className={dashboardStyles.formGroup}>
+          <label htmlFor="keyword" className={dashboardStyles.formLabel}>
             If Title Contains Keyword
           </label>
           <input
             id="keyword"
             type="text"
-            className={styles.input}
+            className={dashboardStyles.input}
             placeholder="e.g. bug, fix, critical"
             value={keyword}
             onChange={(e) => onKeywordChange(e.target.value)}
@@ -170,7 +171,7 @@ export default function ConditionBuilder({
             aria-describedby="keyword-hint"
             disabled={readOnlyDemo}
           />
-          <span id="keyword-hint" className={styles.formHint}>
+          <span id="keyword-hint" className={dashboardStyles.formHint}>
             Case-insensitive. Partial matching supported.
           </span>
         </div>
@@ -183,13 +184,13 @@ export default function ConditionBuilder({
           aria-label="Advanced conditions builder"
         >
           {advancedRows.length > 1 && (
-            <div className={styles.formGroup} style={{ marginBottom: '12px' }}>
-              <label htmlFor="compound-match" className={styles.formLabel}>
+            <div className={dashboardStyles.formGroup} style={{ marginBottom: '12px' }}>
+              <label htmlFor="compound-match" className={dashboardStyles.formLabel}>
                 Compound Match Logic
               </label>
               <select
                 id="compound-match"
-                className={styles.select}
+                className={dashboardStyles.select}
                 value={compoundMatch}
                 onChange={(e) => onCompoundMatchChange(e.target.value as 'all' | 'any')}
                 disabled={readOnlyDemo}
@@ -226,13 +227,13 @@ export default function ConditionBuilder({
                       alignItems: 'center',
                     }}
                   >
-                    <span className={styles.formLabel} style={{ margin: 0 }}>
+                    <span className={dashboardStyles.formLabel} style={{ margin: 0 }}>
                       Condition #{idx + 1}
                     </span>
                     {advancedRows.length > 1 && (
                       <button
                         type="button"
-                        className={`${styles.btn} ${styles.btnDanger} ${styles.btnIconOnly}`}
+                        className={`${dashboardStyles.btn} ${dashboardStyles.btnDanger} ${dashboardStyles.btnIconOnly}`}
                         onClick={() => onRemoveAdvancedRow(row.id)}
                         aria-label={`Remove condition ${idx + 1}`}
                         disabled={readOnlyDemo}
@@ -244,13 +245,13 @@ export default function ConditionBuilder({
 
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
                     <div>
-                      <label htmlFor={`cond-field-${row.id}`} className={styles.formHint}>
+                      <label htmlFor={`cond-field-${row.id}`} className={dashboardStyles.formHint}>
                         Field
                       </label>
                       <select
                         id={`cond-field-${row.id}`}
                         aria-label={`Condition ${idx + 1} field`}
-                        className={styles.select}
+                        className={dashboardStyles.select}
                         value={row.field}
                         onChange={(e) =>
                           onUpdateAdvancedRow(row.id, { field: e.target.value })
@@ -266,13 +267,13 @@ export default function ConditionBuilder({
                     </div>
 
                     <div>
-                      <label htmlFor={`cond-op-${row.id}`} className={styles.formHint}>
+                      <label htmlFor={`cond-op-${row.id}`} className={dashboardStyles.formHint}>
                         Operator
                       </label>
                       <select
                         id={`cond-op-${row.id}`}
                         aria-label={`Condition ${idx + 1} operator`}
-                        className={styles.select}
+                        className={dashboardStyles.select}
                         value={row.operator}
                         onChange={(e) =>
                           onUpdateAdvancedRow(row.id, {
@@ -292,7 +293,7 @@ export default function ConditionBuilder({
 
                   {!isBoolOp && (
                     <div>
-                      <label htmlFor={`cond-val-${row.id}`} className={styles.formHint}>
+                      <label htmlFor={`cond-val-${row.id}`} className={dashboardStyles.formHint}>
                         {isNumOp
                           ? 'Numeric Threshold'
                           : isListOp
@@ -306,7 +307,7 @@ export default function ConditionBuilder({
                         aria-label={`Condition ${idx + 1} value`}
                         type={isNumOp ? 'number' : 'text'}
                         step={isNumOp ? 'any' : undefined}
-                        className={styles.input}
+                        className={dashboardStyles.input}
                         placeholder={
                           isNumOp
                             ? 'e.g. 50'
@@ -333,7 +334,7 @@ export default function ConditionBuilder({
             <button
               type="button"
               onClick={onAddAdvancedRow}
-              className={styles.btn}
+              className={dashboardStyles.btn}
               disabled={readOnlyDemo}
               style={{
                 marginTop: '10px',

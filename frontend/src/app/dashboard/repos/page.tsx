@@ -12,10 +12,12 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import styles from '../../../styles/dashboard.module.css';
+import repoStyles from '../../../styles/repos.module.css';
 import { apiFetch, readApiError } from '../../../lib/api';
 import { DEMO_REPOS, isDemoMode } from '../../../lib/demo';
 import { validateSlackWebhookUrlInput } from '../../../lib/validation';
 import SlackConfigModal from '../../../components/SlackConfigModal';
+import ConfirmModal from '../../../components/ConfirmModal';
 
 interface ConnectedRepo {
   id: string;
@@ -26,7 +28,6 @@ interface ConnectedRepo {
   is_active: boolean;
   webhook_id: number | null;
   has_slack_webhook?: boolean;
-  slack_webhook_url?: string | null;
 }
 
 interface GitHubRepoOption {
@@ -61,6 +62,8 @@ export default function ReposPage() {
   const [slackInputUrl, setSlackInputUrl] = useState('');
   const [slackModalError, setSlackModalError] = useState('');
   const [slackSubmitting, setSlackSubmitting] = useState(false);
+  const [repoToDisconnect, setRepoToDisconnect] = useState<ConnectedRepo | null>(null);
+  const [disconnecting, setDisconnecting] = useState(false);
 
   const fetchRepos = useCallback(async () => {
     if (isDemoMode()) {
@@ -195,25 +198,35 @@ export default function ReposPage() {
     }
   };
 
-  const handleDisconnectRepo = async (id: string) => {
-    if (demoActive) return;
-    if (!confirm('Disconnect this repository? All webhook automations will stop.')) return;
+  const confirmDisconnectRepo = async () => {
+    if (demoActive || !repoToDisconnect || disconnecting) return;
+    const targetRepo = repoToDisconnect;
+    setDisconnecting(true);
     setStatusNotice(null);
     try {
-      const res = await apiFetch(`/api/v1/repos/${id}`, { method: 'DELETE' });
+      const res = await apiFetch(`/api/v1/repos/${targetRepo.id}`, { method: 'DELETE' });
       if (res.ok) {
+        setRepoToDisconnect(null);
         await fetchRepos();
+        setStatusNotice({
+          type: 'success',
+          message: `Disconnected ${targetRepo.full_name}.`,
+        });
       } else {
+        setRepoToDisconnect(null);
         setStatusNotice({
           type: 'error',
           message: await readApiError(res, 'Failed to disconnect repository.'),
         });
       }
     } catch {
+      setRepoToDisconnect(null);
       setStatusNotice({
         type: 'error',
         message: 'Network error occurred while disconnecting repository.',
       });
+    } finally {
+      setDisconnecting(false);
     }
   };
 
@@ -300,7 +313,7 @@ export default function ReposPage() {
             <div className={styles.skeletonLine} style={{ height: '16px', width: '240px' }} />
           </div>
         </div>
-        <div className={styles.repoGrid} style={{ padding: '0' }}>
+        <div className={repoStyles.repoGrid} style={{ padding: '0' }}>
           {[0, 1, 2, 3].map((i) => (
             <div key={i} className={styles.skeletonCard} />
           ))}
@@ -339,9 +352,9 @@ export default function ReposPage() {
         </div>
       )}
 
-      <div className={styles.tabs} role="tablist" aria-label="Repository sections">
+      <div className={repoStyles.tabs} role="tablist" aria-label="Repository sections">
         <button
-          className={`${styles.tab} ${activeTab === 'connected' ? styles.tabActive : ''}`}
+          className={`${repoStyles.tab} ${activeTab === 'connected' ? repoStyles.tabActive : ''}`}
           onClick={() => handleTabChange('connected')}
           role="tab"
           aria-selected={activeTab === 'connected'}
@@ -351,7 +364,7 @@ export default function ReposPage() {
           Connected ({connectedRepos.length})
         </button>
         <button
-          className={`${styles.tab} ${activeTab === 'add' ? styles.tabActive : ''}`}
+          className={`${repoStyles.tab} ${activeTab === 'add' ? repoStyles.tabActive : ''}`}
           onClick={() => handleTabChange('add')}
           disabled={demoActive}
           role="tab"
@@ -391,45 +404,45 @@ export default function ReposPage() {
             </div>
           </div>
         ) : (
-          <div className={styles.repoGrid} style={{ padding: '0' }} role="list" aria-label="Connected repositories">
+          <div className={repoStyles.repoGrid} style={{ padding: '0' }} role="list" aria-label="Connected repositories">
             {connectedRepos.map((repo, i) => {
-              const hasSlack = Boolean(repo.has_slack_webhook || repo.slack_webhook_url);
+              const hasSlack = Boolean(repo.has_slack_webhook);
               return (
                 <article
                   key={repo.id}
-                  className={styles.repoCard}
+                  className={repoStyles.repoCard}
                   style={{ animationDelay: `${i * 0.05}s` }}
                   role="listitem"
                 >
-                  <div className={styles.repoCardTop}>
-                    <h2 className={styles.repoName}>
+                  <div className={repoStyles.repoCardTop}>
+                    <h2 className={repoStyles.repoName}>
                       <GitBranch size={16} aria-hidden="true" style={{ color: 'var(--text-ghost)', flexShrink: 0 }} />
                       {repo.name}
                     </h2>
-                    <p className={styles.repoOwner}>{repo.owner}</p>
+                    <p className={repoStyles.repoOwner}>{repo.owner}</p>
                     {hasSlack && (
-                      <span className={styles.slackBadge} aria-label="Slack connected">
+                      <span className={repoStyles.slackBadge} aria-label="Slack connected">
                         <Link2 size={11} aria-hidden="true" />
                         Slack Connected
                       </span>
                     )}
                   </div>
 
-                  <div className={styles.repoCardDivider} aria-hidden="true" />
+                  <div className={repoStyles.repoCardDivider} aria-hidden="true" />
 
-                  <div className={styles.repoStatus}>
-                    <div className={styles.repoStatusLabel}>
+                  <div className={repoStyles.repoStatus}>
+                    <div className={repoStyles.repoStatusLabel}>
                       <span
-                        className={`${styles.repoStatusText} ${
-                          repo.is_active ? styles.repoStatusTextActive : styles.repoStatusTextInactive
+                        className={`${repoStyles.repoStatusText} ${
+                          repo.is_active ? repoStyles.repoStatusTextActive : repoStyles.repoStatusTextInactive
                         }`}
                       >
                         {repo.is_active ? 'Monitoring Active' : 'Inactive'}
                       </span>
-                      <span className={styles.repoStatusSub}>Webhook status</span>
+                      <span className={repoStyles.repoStatusSub}>Webhook status</span>
                     </div>
                     <label
-                      className={styles.toggle}
+                      className={repoStyles.toggle}
                       title={
                         demoActive
                           ? 'Disabled in read-only demo mode'
@@ -445,11 +458,11 @@ export default function ReposPage() {
                         onChange={() => handleToggleWebhook(repo.id, repo.is_active)}
                         aria-label={`Toggle webhook for ${repo.name}`}
                       />
-                      <span className={styles.toggleSlider} />
+                      <span className={repoStyles.toggleSlider} />
                     </label>
                   </div>
 
-                  <div className={styles.repoActions}>
+                  <div className={repoStyles.repoActions}>
                     <Link
                       href={`/dashboard/repos/${repo.id}/rules`}
                       className={`${styles.btn} ${styles.btnGhost}`}
@@ -472,7 +485,9 @@ export default function ReposPage() {
                     <button
                       type="button"
                       className={`${styles.btn} ${styles.btnDanger} ${styles.btnIconOnly}`}
-                      onClick={() => handleDisconnectRepo(repo.id)}
+                      onClick={() => {
+                        if (!demoActive) setRepoToDisconnect(repo);
+                      }}
                       disabled={demoActive}
                       aria-label={`Disconnect ${repo.name}`}
                       title="Disconnect repository"
@@ -494,7 +509,7 @@ export default function ReposPage() {
         hidden={activeTab !== 'add'}
         style={{ marginTop: '20px' }}
       >
-        <div className={`${styles.formPanel} ${styles.connectSection}`}>
+        <div className={`${styles.formPanel} ${repoStyles.connectSection}`}>
           <h2 className={styles.formPanelTitle}>Connect a Repository</h2>
 
           {errorMsg && (
@@ -600,6 +615,19 @@ export default function ReposPage() {
           onSave={handleSaveSlackWebhook}
           onRemove={handleRemoveSlackWebhook}
           onClose={closeSlackModal}
+        />
+      )}
+
+      {repoToDisconnect && (
+        <ConfirmModal
+          title="Disconnect Repository"
+          description={`Disconnect ${repoToDisconnect.full_name}? All webhook automations for this repository will stop.`}
+          confirmLabel="Disconnect"
+          submitting={disconnecting}
+          onConfirm={confirmDisconnectRepo}
+          onCancel={() => {
+            if (!disconnecting) setRepoToDisconnect(null);
+          }}
         />
       )}
     </div>

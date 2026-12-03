@@ -1,7 +1,8 @@
 'use client';
 
 import { Info, ShieldCheck, Sparkles, Tags } from 'lucide-react';
-import styles from '../styles/dashboard.module.css';
+import dashboardStyles from '../styles/dashboard.module.css';
+import styles from '../styles/rules.module.css';
 
 export interface RuleAction {
   type:
@@ -59,8 +60,8 @@ export default function ActionSelector({
 }: ActionSelectorProps) {
   return (
     <>
-      <div className={styles.formSectionDivider} aria-hidden="true" />
-      <p className={styles.formSectionTitle}>Then Execute</p>
+      <div className={dashboardStyles.formSectionDivider} aria-hidden="true" />
+      <p className={dashboardStyles.formSectionTitle}>Then Execute</p>
 
       <div
         className={`${styles.actionBlock} ${enableAstScan ? styles.actionBlockActive : ''}`}
@@ -76,7 +77,7 @@ export default function ActionSelector({
           <ShieldCheck size={14} aria-hidden="true" />
           Run Python AST Security Scan
         </label>
-        <p className={styles.formHint} style={{ marginTop: '4px', marginLeft: '24px' }}>
+        <p className={dashboardStyles.formHint} style={{ marginTop: '4px', marginLeft: '24px' }}>
           Parses changed Python files for dangerous exec/eval, shell/SQL injection, and secrets;
           posts warnings and applies <code>security:alert</code>.
         </p>
@@ -96,7 +97,7 @@ export default function ActionSelector({
           <Sparkles size={14} aria-hidden="true" />
           Run AI Pull Request Review
         </label>
-        <p className={styles.formHint} style={{ marginTop: '4px', marginLeft: '24px' }}>
+        <p className={dashboardStyles.formHint} style={{ marginTop: '4px', marginLeft: '24px' }}>
           Generates an AST-grounded review comment (Gemini, OpenAI, or deterministic fallback)
           and applies suggested labels.
         </p>
@@ -118,7 +119,7 @@ export default function ActionSelector({
           <Tags size={14} aria-hidden="true" />
           Auto-Label Semantically
         </label>
-        <p className={styles.formHint} style={{ marginTop: '4px', marginLeft: '24px' }}>
+        <p className={dashboardStyles.formHint} style={{ marginTop: '4px', marginLeft: '24px' }}>
           Classifies changes by kind, area, security posture, and test coverage (e.g.,{' '}
           <code>kind:feature</code>, <code>area:auth</code>, <code>tests:needed</code>).
         </p>
@@ -140,7 +141,7 @@ export default function ActionSelector({
           <div className={styles.actionExpand} id="label-input">
             <input
               type="text"
-              className={styles.input}
+              className={dashboardStyles.input}
               placeholder="Label name, e.g. bug"
               value={labelText}
               onChange={(e) => onLabelTextChange(e.target.value)}
@@ -168,7 +169,7 @@ export default function ActionSelector({
         {enableComment && (
           <div className={styles.actionExpand} id="comment-input">
             <textarea
-              className={styles.textarea}
+              className={dashboardStyles.textarea}
               value={commentText}
               onChange={(e) => onCommentTextChange(e.target.value)}
               aria-label="Comment text"
@@ -196,7 +197,7 @@ export default function ActionSelector({
         {enableSlack && (
           <div className={styles.actionExpand} id="slack-input">
             <textarea
-              className={styles.textarea}
+              className={dashboardStyles.textarea}
               value={slackText}
               onChange={(e) => onSlackTextChange(e.target.value)}
               aria-label="Slack message template"

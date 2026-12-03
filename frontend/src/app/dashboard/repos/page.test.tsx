@@ -20,7 +20,6 @@ const sampleRepo = {
   is_active: true,
   webhook_id: 555,
   has_slack_webhook: false,
-  slack_webhook_url: null,
 };
 
 describe('ReposPage Slack configuration UX and CSRF headers', () => {
@@ -41,7 +40,6 @@ describe('ReposPage Slack configuration UX and CSRF headers', () => {
         currentRepo = {
           ...currentRepo,
           has_slack_webhook: Boolean(body.slack_webhook_url),
-          slack_webhook_url: null,
         };
         return Promise.resolve({ ok: true, json: async () => currentRepo });
       }
@@ -145,5 +143,37 @@ describe('ReposPage Slack configuration UX and CSRF headers', () => {
       ([u, opts]) => u === '/api/v1/repos/repo-1/slack-webhook' && opts?.method === 'PATCH'
     );
     expect(patchCalls).toHaveLength(1);
+  });
+
+  it('opens ConfirmModal instead of window.confirm when disconnecting a repository', async () => {
+    const user = userEvent.setup();
+    let repos = [{ ...sampleRepo }];
+
+    const fetchMock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      if (url === '/api/v1/repos' && (!init?.method || init.method === 'GET')) {
+        return Promise.resolve({ ok: true, json: async () => repos });
+      }
+      if (url === '/api/v1/repos/repo-1' && init?.method === 'DELETE') {
+        repos = [];
+        return Promise.resolve({ ok: true, json: async () => ({}) });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({}) });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<ReposPage />);
+    await screen.findByText('darkrai-demo');
+
+    await user.click(screen.getByRole('button', { name: /Disconnect darkrai-demo/i }));
+    const dialog = screen.getByRole('dialog');
+    expect(within(dialog).getByText(/Disconnect Repository/i)).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole('button', { name: /^Disconnect$/i }));
+
+    expect(await screen.findByText(/Disconnected spidey\/darkrai-demo/i)).toBeInTheDocument();
+    const deleteCall = fetchMock.mock.calls.find(
+      ([u, opts]) => u === '/api/v1/repos/repo-1' && opts?.method === 'DELETE'
+    );
+    expect(deleteCall).toBeDefined();
   });
 });

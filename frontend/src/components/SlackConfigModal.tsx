@@ -2,13 +2,13 @@
 
 import { useEffect } from 'react';
 import { Loader2, X } from 'lucide-react';
-import styles from '../styles/dashboard.module.css';
+import dashboardStyles from '../styles/dashboard.module.css';
+import styles from '../styles/slack.module.css';
 
 export interface SlackModalRepo {
   id: string;
   full_name: string;
   has_slack_webhook?: boolean;
-  slack_webhook_url?: string | null;
 }
 
 interface SlackConfigModalProps {
@@ -42,7 +42,7 @@ export default function SlackConfigModal({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [submitting, onClose]);
 
-  const hasExisting = Boolean(repo.has_slack_webhook || repo.slack_webhook_url);
+  const hasExisting = Boolean(repo.has_slack_webhook);
 
   return (
     <div className={styles.modalOverlay} onClick={onClose} role="presentation">
@@ -67,7 +67,7 @@ export default function SlackConfigModal({
           </div>
           <button
             type="button"
-            className={`${styles.btn} ${styles.btnGhost} ${styles.btnIconOnly}`}
+            className={`${dashboardStyles.btn} ${dashboardStyles.btnGhost} ${dashboardStyles.btnIconOnly}`}
             onClick={onClose}
             disabled={submitting}
             aria-label="Close Slack configuration modal"
@@ -77,14 +77,14 @@ export default function SlackConfigModal({
         </div>
 
         {error && (
-          <div className={styles.alertError} role="alert">
+          <div className={dashboardStyles.alertError} role="alert">
             {error}
           </div>
         )}
 
         <form onSubmit={onSave} noValidate>
-          <div className={styles.formGroup}>
-            <label htmlFor="modal-slack-url" className={styles.formLabel}>
+          <div className={dashboardStyles.formGroup}>
+            <label htmlFor="modal-slack-url" className={dashboardStyles.formLabel}>
               {repo.has_slack_webhook
                 ? 'New Slack Incoming Webhook URL'
                 : 'Slack Incoming Webhook URL'}
@@ -92,7 +92,7 @@ export default function SlackConfigModal({
             <input
               id="modal-slack-url"
               type="url"
-              className={styles.input}
+              className={dashboardStyles.input}
               placeholder="https://hooks.slack.com/services/T.../B.../..."
               value={slackInputUrl}
               onChange={(e) => onInputChange(e.target.value)}
@@ -100,7 +100,7 @@ export default function SlackConfigModal({
               autoComplete="off"
               aria-describedby="modal-slack-hint"
             />
-            <span id="modal-slack-hint" className={styles.formHint}>
+            <span id="modal-slack-hint" className={dashboardStyles.formHint}>
               {repo.has_slack_webhook
                 ? 'Existing webhook URLs are encrypted and never displayed. Enter a new URL to rotate it, or remove the integration below.'
                 : 'Must be an HTTPS hooks.slack.com incoming webhook URL.'}
@@ -111,7 +111,7 @@ export default function SlackConfigModal({
             {hasExisting && (
               <button
                 type="button"
-                className={`${styles.btn} ${styles.btnDanger}`}
+                className={`${dashboardStyles.btn} ${dashboardStyles.btnDanger}`}
                 onClick={onRemove}
                 disabled={submitting}
                 aria-busy={submitting}
@@ -122,7 +122,7 @@ export default function SlackConfigModal({
             )}
             <button
               type="button"
-              className={`${styles.btn} ${styles.btnGhost}`}
+              className={`${dashboardStyles.btn} ${dashboardStyles.btnGhost}`}
               onClick={onClose}
               disabled={submitting}
             >
@@ -130,7 +130,7 @@ export default function SlackConfigModal({
             </button>
             <button
               type="submit"
-              className={`${styles.btn} ${styles.btnPrimary}`}
+              className={`${dashboardStyles.btn} ${dashboardStyles.btnPrimary}`}
               disabled={submitting}
               aria-busy={submitting}
             >

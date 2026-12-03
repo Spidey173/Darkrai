@@ -1,7 +1,8 @@
 'use client';
 
 import { BarChart2, ChevronDown, ShieldAlert, Sparkles } from 'lucide-react';
-import styles from '../styles/dashboard.module.css';
+import dashboardStyles from '../styles/dashboard.module.css';
+import styles from '../styles/events.module.css';
 
 export interface ActionAudit {
   id: string;
@@ -96,21 +97,21 @@ export default function EventFeed({
   onToggleSelectDlq,
 }: EventFeedProps) {
   return (
-    <section className={styles.sectionCard} style={{ marginTop: '24px' }}>
-      <div className={styles.sectionHead}>
-        <h2 id="event-feed-title" className={styles.sectionTitle}>
+    <section className={dashboardStyles.sectionCard} style={{ marginTop: '24px' }}>
+      <div className={dashboardStyles.sectionHead}>
+        <h2 id="event-feed-title" className={dashboardStyles.sectionTitle}>
           Ingested Webhook Audits & Dispatches
         </h2>
-        <span className={styles.sectionSubtitle}>Deduplicated by X-GitHub-Delivery</span>
+        <span className={dashboardStyles.sectionSubtitle}>Deduplicated by X-GitHub-Delivery</span>
       </div>
 
       {events.length === 0 ? (
-        <div className={styles.emptyState}>
-          <div className={styles.emptyIcon} aria-hidden="true">
+        <div className={dashboardStyles.emptyState}>
+          <div className={dashboardStyles.emptyIcon} aria-hidden="true">
             <BarChart2 size={28} />
           </div>
-          <p className={styles.emptyTitle}>No events yet</p>
-          <p className={styles.emptyDesc}>
+          <p className={dashboardStyles.emptyTitle}>No events yet</p>
+          <p className={dashboardStyles.emptyDesc}>
             Connect a repository and open an issue or pull request to see the live feed here.
           </p>
         </div>

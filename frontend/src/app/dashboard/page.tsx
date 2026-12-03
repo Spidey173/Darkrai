@@ -12,6 +12,7 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import styles from '../../styles/dashboard.module.css';
+import terminalStyles from '../../styles/terminal.module.css';
 import { apiFetch, readApiError } from '../../lib/api';
 import {
   DEMO_EVENTS,
@@ -311,7 +312,7 @@ export default function OverviewPage() {
           <button
             type="button"
             onClick={fetchTelemetry}
-            className={styles.terminalClearButton}
+            className={terminalStyles.terminalClearButton}
             style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '6px 12px' }}
           >
             <RefreshCw size={14} /> Refresh

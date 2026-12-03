@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import RulesPage from './page';
@@ -272,5 +272,45 @@ describe('RulesPage', () => {
         { type: 'ai_pr_review', value: '' },
       ]);
     });
+  });
+
+  it('opens ConfirmModal instead of window.confirm when deleting a rule', async () => {
+    const user = userEvent.setup();
+    const existingRule = {
+      id: 'rule-del-1',
+      name: 'Rule To Delete',
+      event_type: 'issues',
+      conditions: {},
+      actions: [{ type: 'add_label', value: 'bug' }],
+      is_active: true,
+    };
+
+    const fetchMock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      if (url === '/api/v1/repos/repo-123/rules') {
+        return Promise.resolve({ ok: true, json: async () => [existingRule] });
+      }
+      if (url === '/api/v1/rules/rule-del-1' && init?.method === 'DELETE') {
+        return Promise.resolve({ ok: true, json: async () => ({}) });
+      }
+      return Promise.resolve({ ok: true, json: async () => [] });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<RulesPage />);
+    await screen.findByText('Rule To Delete');
+
+    await user.click(screen.getByRole('button', { name: /Delete rule "Rule To Delete"/i }));
+    const dialog = screen.getByRole('dialog');
+    expect(dialog).toHaveTextContent(/Delete Automation Rule/i);
+
+    await user.click(within(dialog).getByRole('button', { name: /Delete Rule/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByText('Rule To Delete')).not.toBeInTheDocument();
+    });
+    const deleteCall = fetchMock.mock.calls.find(
+      ([u, opts]) => u === '/api/v1/rules/rule-del-1' && opts?.method === 'DELETE'
+    );
+    expect(deleteCall).toBeDefined();
   });
 });

@@ -4,40 +4,18 @@ import { useEffect, useState, useCallback } from 'react';
 import { useRouter, useParams } from 'next/navigation';
 import { ArrowLeft, Trash2, ShieldAlert, Pencil } from 'lucide-react';
 import styles from '../../../../../styles/dashboard.module.css';
-import { apiFetch, readApiError } from '../../../../../lib/api';
+import ruleStyles from '../../../../../styles/rules.module.css';
+import { apiFetch } from '../../../../../lib/api';
 import { DEMO_RULES, isDemoMode } from '../../../../../lib/demo';
 import RuleForm, {
   BOOLEAN_OPERATORS,
-  ConditionDraftRow,
-  ConditionMode,
-  NUMERIC_OPERATORS,
-  RuleAction,
-  RuleCondition,
   SingleRuleCondition,
   SupportedOperator,
 } from '../../../../../components/RuleForm';
+import ConfirmModal from '../../../../../components/ConfirmModal';
+import { Rule, useRuleForm } from '../../../../../hooks/useRuleForm';
 
-export interface Rule {
-  id: string;
-  name: string;
-  event_type: 'issues' | 'pull_request' | string;
-  conditions: RuleCondition;
-  actions: RuleAction[];
-  is_active: boolean;
-}
-
-function createConditionRow(
-  field = 'title',
-  operator: SupportedOperator = 'contains',
-  rawValue = ''
-): ConditionDraftRow {
-  return {
-    id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-    field,
-    operator,
-    rawValue,
-  };
-}
+export type { Rule };
 
 function formatSingleConditionText(cond: SingleRuleCondition): string {
   if (BOOLEAN_OPERATORS.has(cond.operator)) {
@@ -49,6 +27,18 @@ function formatSingleConditionText(cond: SingleRuleCondition): string {
   return `${cond.field} ${cond.operator} "${cond.value ?? ''}"`;
 }
 
+function getActionLabel(type: string): string {
+  switch (type) {
+    case 'add_label':           return 'Label';
+    case 'create_comment':      return 'Comment';
+    case 'send_slack':          return 'Slack';
+    case 'ast_security_scan':   return 'AST Security Scan';
+    case 'ai_pr_review':        return 'AI PR Review';
+    case 'auto_label_semantic': return 'Semantic Auto-Label';
+    default: return type.replace(/_/g, ' ');
+  }
+}
+
 export default function RulesPage() {
   const router = useRouter();
   const params = useParams();
@@ -56,60 +46,9 @@ export default function RulesPage() {
 
   const [rules, setRules] = useState<Rule[]>([]);
   const [loading, setLoading] = useState(true);
-  const [submitting, setSubmitting] = useState(false);
-  const [errorMsg, setErrorMsg] = useState('');
-  const [editingRuleId, setEditingRuleId] = useState<string | null>(null);
   const [demoActive, setDemoActive] = useState(false);
-
-  // Form state
-  const [name, setName] = useState('');
-  const [eventType, setEventType] = useState<'issues' | 'pull_request'>('issues');
-  const [conditionMode, setConditionMode] = useState<ConditionMode>('simple');
-  const [keyword, setKeyword] = useState('');
-
-  // Advanced compound condition state
-  const [compoundMatch, setCompoundMatch] = useState<'all' | 'any'>('all');
-  const [advancedRows, setAdvancedRows] = useState<ConditionDraftRow[]>([
-    createConditionRow('ast_risk', 'gt', '50'),
-  ]);
-
-  // Action states for all 6 supported backend action types
-  const [enableLabel, setEnableLabel] = useState(false);
-  const [labelText, setLabelText] = useState('bug');
-
-  const [enableComment, setEnableComment] = useState(false);
-  const [commentText, setCommentText] = useState(
-    'Thank you for reporting. The bot has logged this item.'
-  );
-
-  const [enableSlack, setEnableSlack] = useState(false);
-  const [slackText, setSlackText] = useState(
-    'Issue #{number} opened in {repo}: *{title}*'
-  );
-
-  const [enableAstScan, setEnableAstScan] = useState(false);
-  const [enableAiReview, setEnableAiReview] = useState(false);
-  const [enableSemanticLabel, setEnableSemanticLabel] = useState(false);
-
-  const resetForm = () => {
-    setEditingRuleId(null);
-    setName('');
-    setEventType('issues');
-    setConditionMode('simple');
-    setKeyword('');
-    setCompoundMatch('all');
-    setAdvancedRows([createConditionRow('ast_risk', 'gt', '50')]);
-    setEnableLabel(false);
-    setLabelText('bug');
-    setEnableComment(false);
-    setCommentText('Thank you for reporting. The bot has logged this item.');
-    setEnableSlack(false);
-    setSlackText('Issue #{number} opened in {repo}: *{title}*');
-    setEnableAstScan(false);
-    setEnableAiReview(false);
-    setEnableSemanticLabel(false);
-    setErrorMsg('');
-  };
+  const [ruleToDelete, setRuleToDelete] = useState<Rule | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const fetchRules = useCallback(async () => {
     if (isDemoMode()) {
@@ -131,6 +70,8 @@ export default function RulesPage() {
     }
   }, [repoId]);
 
+  const form = useRuleForm({ repoId, demoActive, onSaved: fetchRules });
+
   useEffect(() => {
     fetchRules();
   }, [fetchRules]);
@@ -150,299 +91,23 @@ export default function RulesPage() {
     }
   };
 
-  const handleDeleteRule = async (ruleId: string) => {
-    if (demoActive) return;
-    if (!confirm('Delete this automation rule?')) return;
+  const confirmDeleteRule = async () => {
+    if (demoActive || !ruleToDelete || deleting) return;
+    const targetId = ruleToDelete.id;
+    setDeleting(true);
     try {
-      const res = await apiFetch(`/api/v1/rules/${ruleId}`, {
+      const res = await apiFetch(`/api/v1/rules/${targetId}`, {
         method: 'DELETE',
       });
       if (res.ok) {
-        setRules((prev) => prev.filter((r) => r.id !== ruleId));
-        if (editingRuleId === ruleId) resetForm();
+        setRules((prev) => prev.filter((r) => r.id !== targetId));
+        if (form.editingRuleId === targetId) form.resetForm();
+        setRuleToDelete(null);
       }
     } catch (e) {
       console.error('Delete rule failed:', e);
-    }
-  };
-
-  const handleEditRule = (rule: Rule) => {
-    if (demoActive) return;
-    setEditingRuleId(rule.id);
-    setName(rule.name);
-    setEventType(rule.event_type === 'pull_request' ? 'pull_request' : 'issues');
-
-    const cond = rule.conditions;
-    if (!cond || Object.keys(cond).length === 0) {
-      setConditionMode('match_all');
-      setKeyword('');
-    } else if (Array.isArray(cond.rules) && cond.rules.length > 0) {
-      setConditionMode('advanced');
-      setCompoundMatch(cond.match === 'any' ? 'any' : 'all');
-      setAdvancedRows(
-        cond.rules.map((r) =>
-          createConditionRow(
-            r.field,
-            r.operator,
-            Array.isArray(r.value)
-              ? r.value.join(', ')
-              : r.value !== undefined
-              ? String(r.value)
-              : ''
-          )
-        )
-      );
-    } else if (
-      cond.field === 'title' &&
-      cond.operator === 'contains' &&
-      typeof cond.value === 'string'
-    ) {
-      setConditionMode('simple');
-      setKeyword(cond.value);
-    } else if (cond.field && cond.operator) {
-      setConditionMode('advanced');
-      setCompoundMatch('all');
-      setAdvancedRows([
-        createConditionRow(
-          cond.field,
-          cond.operator as SupportedOperator,
-          Array.isArray(cond.value)
-            ? cond.value.join(', ')
-            : cond.value !== undefined
-            ? String(cond.value)
-            : ''
-        ),
-      ]);
-    } else {
-      setConditionMode('match_all');
-      setKeyword('');
-    }
-
-    const labelAction = rule.actions.find((a) => a.type === 'add_label');
-    setEnableLabel(Boolean(labelAction));
-    setLabelText(labelAction?.value || 'bug');
-
-    const commentAction = rule.actions.find((a) => a.type === 'create_comment');
-    setEnableComment(Boolean(commentAction));
-    setCommentText(
-      commentAction?.value || 'Thank you for reporting. The bot has logged this item.'
-    );
-
-    const slackAction = rule.actions.find((a) => a.type === 'send_slack');
-    setEnableSlack(Boolean(slackAction));
-    setSlackText(slackAction?.value || 'Issue #{number} opened in {repo}: *{title}*');
-
-    setEnableAstScan(rule.actions.some((a) => a.type === 'ast_security_scan'));
-    setEnableAiReview(rule.actions.some((a) => a.type === 'ai_pr_review'));
-    setEnableSemanticLabel(rule.actions.some((a) => a.type === 'auto_label_semantic'));
-    setErrorMsg('');
-  };
-
-  const updateAdvancedRow = (
-    rowId: string,
-    patch: Partial<Omit<ConditionDraftRow, 'id'>>
-  ) => {
-    setAdvancedRows((prev) =>
-      prev.map((row) => (row.id === rowId ? { ...row, ...patch } : row))
-    );
-  };
-
-  const addAdvancedRow = () => {
-    if (advancedRows.length >= 20) return;
-    setAdvancedRows((prev) => [...prev, createConditionRow('title', 'contains', '')]);
-  };
-
-  const removeAdvancedRow = (rowId: string) => {
-    setAdvancedRows((prev) => (prev.length > 1 ? prev.filter((r) => r.id !== rowId) : prev));
-  };
-
-  const buildValidatedConditions = (): {
-    conditions?: Record<string, unknown>;
-    error?: string;
-  } => {
-    if (conditionMode === 'match_all') {
-      return { conditions: {} };
-    }
-
-    if (conditionMode === 'simple') {
-      if (!keyword.trim()) {
-        return { error: 'Enter a condition keyword or switch to "Match all events".' };
-      }
-      return {
-        conditions: {
-          field: 'title',
-          operator: 'contains',
-          value: keyword.trim(),
-        },
-      };
-    }
-
-    if (advancedRows.length === 0) {
-      return { error: 'Add at least one advanced condition.' };
-    }
-
-    const builtRules: SingleRuleCondition[] = [];
-    for (let idx = 0; idx < advancedRows.length; idx += 1) {
-      const row = advancedRows[idx];
-      const rowLabel = `Condition #${idx + 1}`;
-
-      if (!row.field.trim()) {
-        return { error: `${rowLabel}: select a field.` };
-      }
-
-      if (BOOLEAN_OPERATORS.has(row.operator)) {
-        builtRules.push({ field: row.field, operator: row.operator });
-        continue;
-      }
-
-      const trimmed = row.rawValue.trim();
-      if (NUMERIC_OPERATORS.has(row.operator)) {
-        if (!trimmed) {
-          return { error: `${rowLabel}: numeric operator '${row.operator}' requires a number.` };
-        }
-        const parsedNum = Number(trimmed);
-        if (Number.isNaN(parsedNum) || !Number.isFinite(parsedNum)) {
-          return { error: `${rowLabel}: enter a valid numeric value for '${row.operator}'.` };
-        }
-        builtRules.push({ field: row.field, operator: row.operator, value: parsedNum });
-        continue;
-      }
-
-      if (row.operator === 'in_list') {
-        const items = trimmed
-          .split(',')
-          .map((item) => item.trim())
-          .filter(Boolean);
-        if (items.length === 0) {
-          return {
-            error: `${rowLabel}: provide at least one comma-separated value for 'in_list'.`,
-          };
-        }
-        builtRules.push({ field: row.field, operator: 'in_list', value: items });
-        continue;
-      }
-
-      if (row.operator === 'regex_match') {
-        if (!trimmed) {
-          return { error: `${rowLabel}: enter a regular expression pattern.` };
-        }
-        try {
-          new RegExp(trimmed);
-        } catch {
-          return { error: `${rowLabel}: invalid regular expression syntax.` };
-        }
-        builtRules.push({ field: row.field, operator: 'regex_match', value: trimmed });
-        continue;
-      }
-
-      if (!trimmed) {
-        return { error: `${rowLabel}: value is required for operator '${row.operator}'.` };
-      }
-      builtRules.push({ field: row.field, operator: row.operator, value: trimmed });
-    }
-
-    if (builtRules.length === 1) {
-      return { conditions: { ...builtRules[0] } };
-    }
-
-    return {
-      conditions: {
-        match: compoundMatch,
-        rules: builtRules,
-      },
-    };
-  };
-
-  const handleSubmitRule = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (submitting || demoActive) return;
-
-    if (!name.trim()) {
-      setErrorMsg('Rule name is required.');
-      return;
-    }
-
-    const { conditions, error: conditionError } = buildValidatedConditions();
-    if (conditionError || !conditions) {
-      setErrorMsg(conditionError || 'Invalid rule condition.');
-      return;
-    }
-
-    const hasAnyAction =
-      enableLabel ||
-      enableComment ||
-      enableSlack ||
-      enableAstScan ||
-      enableAiReview ||
-      enableSemanticLabel;
-
-    if (!hasAnyAction) {
-      setErrorMsg('Configure at least one automation action.');
-      return;
-    }
-
-    if (enableLabel && !labelText.trim()) {
-      setErrorMsg('Label name is required when "Apply Label" is enabled.');
-      return;
-    }
-    if (enableComment && !commentText.trim()) {
-      setErrorMsg('Comment text is required when "Post Comment" is enabled.');
-      return;
-    }
-    if (enableSlack && !slackText.trim()) {
-      setErrorMsg('Slack message template is required when "Send Slack Notification" is enabled.');
-      return;
-    }
-
-    setErrorMsg('');
-
-    const actions: RuleAction[] = [];
-    if (enableLabel) actions.push({ type: 'add_label', value: labelText.trim() });
-    if (enableComment) actions.push({ type: 'create_comment', value: commentText.trim() });
-    if (enableSlack) actions.push({ type: 'send_slack', value: slackText.trim() });
-    if (enableAstScan) actions.push({ type: 'ast_security_scan', value: '' });
-    if (enableAiReview) actions.push({ type: 'ai_pr_review', value: '' });
-    if (enableSemanticLabel) actions.push({ type: 'auto_label_semantic', value: '' });
-
-    setSubmitting(true);
-    try {
-      const endpoint = editingRuleId
-        ? `/api/v1/rules/${editingRuleId}`
-        : `/api/v1/repos/${repoId}/rules`;
-      const method = editingRuleId ? 'PUT' : 'POST';
-
-      const res = await apiFetch(endpoint, {
-        method,
-        body: JSON.stringify({
-          name: name.trim(),
-          event_type: eventType,
-          conditions,
-          actions,
-        }),
-      });
-
-      if (res.ok) {
-        resetForm();
-        await fetchRules();
-      } else {
-        setErrorMsg(await readApiError(res, 'Failed to save rule.'));
-      }
-    } catch {
-      setErrorMsg('Failed to save rule.');
     } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const getActionLabel = (type: string): string => {
-    switch (type) {
-      case 'add_label':           return 'Label';
-      case 'create_comment':      return 'Comment';
-      case 'send_slack':          return 'Slack';
-      case 'ast_security_scan':   return 'AST Security Scan';
-      case 'ai_pr_review':        return 'AI PR Review';
-      case 'auto_label_semantic': return 'Semantic Auto-Label';
-      default: return type.replace(/_/g, ' ');
+      setDeleting(false);
     }
   };
 
@@ -450,8 +115,8 @@ export default function RulesPage() {
     const cond = rule.conditions;
     if (!cond || Object.keys(cond).length === 0) {
       return (
-        <p className={styles.ruleCondition}>
-          When any <span className={styles.ruleConditionCode}>{rule.event_type}</span> event is
+        <p className={ruleStyles.ruleCondition}>
+          When any <span className={ruleStyles.ruleConditionCode}>{rule.event_type}</span> event is
           received
         </p>
       );
@@ -460,17 +125,17 @@ export default function RulesPage() {
     if (Array.isArray(cond.rules) && cond.rules.length > 0) {
       const joiner = cond.match === 'any' ? ' OR ' : ' AND ';
       return (
-        <p className={styles.ruleCondition}>
-          When <span className={styles.ruleConditionCode}>{rule.event_type}</span> matches{' '}
-          <span className={styles.ruleConditionCode}>{(cond.match || 'all').toUpperCase()}</span>:{' '}
+        <p className={ruleStyles.ruleCondition}>
+          When <span className={ruleStyles.ruleConditionCode}>{rule.event_type}</span> matches{' '}
+          <span className={ruleStyles.ruleConditionCode}>{(cond.match || 'all').toUpperCase()}</span>:{' '}
           {cond.rules.map((r) => formatSingleConditionText(r)).join(joiner)}
         </p>
       );
     }
 
     return (
-      <p className={styles.ruleCondition}>
-        When <span className={styles.ruleConditionCode}>{rule.event_type}</span>{' '}
+      <p className={ruleStyles.ruleCondition}>
+        When <span className={ruleStyles.ruleConditionCode}>{rule.event_type}</span>{' '}
         {formatSingleConditionText({
           field: cond.field || 'title',
           operator: (cond.operator || 'contains') as SupportedOperator,
@@ -483,11 +148,11 @@ export default function RulesPage() {
   if (loading) {
     return (
       <div role="status" aria-label="Loading rules">
-        <button className={styles.backBtn} disabled>
+        <button className={ruleStyles.backBtn} disabled>
           <ArrowLeft size={14} aria-hidden="true" />
           Back
         </button>
-        <div className={styles.twoCol}>
+        <div className={ruleStyles.twoCol}>
           {[0, 1].map((i) => (
             <div key={i} className={styles.skeletonCard} style={{ height: '200px' }} />
           ))}
@@ -499,7 +164,7 @@ export default function RulesPage() {
   return (
     <div>
       <button
-        className={styles.backBtn}
+        className={ruleStyles.backBtn}
         onClick={() => router.push('/dashboard/repos')}
         aria-label="Back to repositories"
       >
@@ -516,7 +181,7 @@ export default function RulesPage() {
         </div>
       </div>
 
-      <div className={styles.twoCol}>
+      <div className={ruleStyles.twoCol}>
         <section aria-labelledby="rules-list-title">
           <div className={styles.sectionCard}>
             <div className={styles.sectionHead}>
@@ -545,15 +210,15 @@ export default function RulesPage() {
                 {rules.map((rule, i) => (
                   <article
                     key={rule.id}
-                    className={`${styles.ruleCard} ${!rule.is_active ? styles.ruleCardInactive : ''}`}
+                    className={`${ruleStyles.ruleCard} ${!rule.is_active ? ruleStyles.ruleCardInactive : ''}`}
                     style={{ animationDelay: `${i * 0.05}s` }}
                     role="listitem"
                   >
-                    <div className={styles.ruleCardTop}>
-                      <h3 className={styles.ruleName}>{rule.name}</h3>
-                      <div className={styles.ruleControls}>
+                    <div className={ruleStyles.ruleCardTop}>
+                      <h3 className={ruleStyles.ruleName}>{rule.name}</h3>
+                      <div className={ruleStyles.ruleControls}>
                         <label
-                          className={styles.togglePill}
+                          className={ruleStyles.togglePill}
                           title={
                             demoActive
                               ? 'Disabled in read-only demo mode'
@@ -569,12 +234,12 @@ export default function RulesPage() {
                             onChange={() => handleToggleRule(rule.id)}
                             aria-label={`Toggle rule "${rule.name}"`}
                           />
-                          <span className={styles.togglePillSlider} />
+                          <span className={ruleStyles.togglePillSlider} />
                         </label>
                         <button
                           type="button"
                           className={`${styles.btn} ${styles.btnIconOnly}`}
-                          onClick={() => handleEditRule(rule)}
+                          onClick={() => form.loadRuleForEdit(rule)}
                           disabled={demoActive}
                           aria-label={`Edit rule "${rule.name}"`}
                           title="Edit rule"
@@ -584,7 +249,9 @@ export default function RulesPage() {
                         <button
                           type="button"
                           className={`${styles.btn} ${styles.btnDanger} ${styles.btnIconOnly}`}
-                          onClick={() => handleDeleteRule(rule.id)}
+                          onClick={() => {
+                            if (!demoActive) setRuleToDelete(rule);
+                          }}
                           disabled={demoActive}
                           aria-label={`Delete rule "${rule.name}"`}
                         >
@@ -595,9 +262,9 @@ export default function RulesPage() {
 
                     {renderConditionSummary(rule)}
 
-                    <div className={styles.ruleChips} aria-label="Actions">
+                    <div className={ruleStyles.ruleChips} aria-label="Actions">
                       {rule.actions.map((act, idx) => (
-                        <span key={idx} className={styles.ruleChip}>
+                        <span key={idx} className={ruleStyles.ruleChip}>
                           {getActionLabel(act.type)}
                         </span>
                       ))}
@@ -610,46 +277,59 @@ export default function RulesPage() {
         </section>
 
         <RuleForm
-          editingRuleId={editingRuleId}
-          submitting={submitting}
+          editingRuleId={form.editingRuleId}
+          submitting={form.submitting}
           readOnlyDemo={demoActive}
-          errorMsg={errorMsg}
-          name={name}
-          eventType={eventType}
-          conditionMode={conditionMode}
-          keyword={keyword}
-          compoundMatch={compoundMatch}
-          advancedRows={advancedRows}
-          enableLabel={enableLabel}
-          labelText={labelText}
-          enableComment={enableComment}
-          commentText={commentText}
-          enableSlack={enableSlack}
-          slackText={slackText}
-          enableAstScan={enableAstScan}
-          enableAiReview={enableAiReview}
-          enableSemanticLabel={enableSemanticLabel}
-          onNameChange={setName}
-          onEventTypeChange={setEventType}
-          onConditionModeChange={setConditionMode}
-          onKeywordChange={setKeyword}
-          onCompoundMatchChange={setCompoundMatch}
-          onUpdateAdvancedRow={updateAdvancedRow}
-          onAddAdvancedRow={addAdvancedRow}
-          onRemoveAdvancedRow={removeAdvancedRow}
-          onToggleLabel={setEnableLabel}
-          onLabelTextChange={setLabelText}
-          onToggleComment={setEnableComment}
-          onCommentTextChange={setCommentText}
-          onToggleSlack={setEnableSlack}
-          onSlackTextChange={setSlackText}
-          onToggleAstScan={setEnableAstScan}
-          onToggleAiReview={setEnableAiReview}
-          onToggleSemanticLabel={setEnableSemanticLabel}
-          onCancelEdit={resetForm}
-          onSubmit={handleSubmitRule}
+          errorMsg={form.errorMsg}
+          name={form.name}
+          eventType={form.eventType}
+          conditionMode={form.conditionMode}
+          keyword={form.keyword}
+          compoundMatch={form.compoundMatch}
+          advancedRows={form.advancedRows}
+          enableLabel={form.enableLabel}
+          labelText={form.labelText}
+          enableComment={form.enableComment}
+          commentText={form.commentText}
+          enableSlack={form.enableSlack}
+          slackText={form.slackText}
+          enableAstScan={form.enableAstScan}
+          enableAiReview={form.enableAiReview}
+          enableSemanticLabel={form.enableSemanticLabel}
+          onNameChange={form.setName}
+          onEventTypeChange={form.setEventType}
+          onConditionModeChange={form.setConditionMode}
+          onKeywordChange={form.setKeyword}
+          onCompoundMatchChange={form.setCompoundMatch}
+          onUpdateAdvancedRow={form.updateAdvancedRow}
+          onAddAdvancedRow={form.addAdvancedRow}
+          onRemoveAdvancedRow={form.removeAdvancedRow}
+          onToggleLabel={form.setEnableLabel}
+          onLabelTextChange={form.setLabelText}
+          onToggleComment={form.setEnableComment}
+          onCommentTextChange={form.setCommentText}
+          onToggleSlack={form.setEnableSlack}
+          onSlackTextChange={form.setSlackText}
+          onToggleAstScan={form.setEnableAstScan}
+          onToggleAiReview={form.setEnableAiReview}
+          onToggleSemanticLabel={form.setEnableSemanticLabel}
+          onCancelEdit={form.resetForm}
+          onSubmit={form.handleSubmitRule}
         />
       </div>
+
+      {ruleToDelete && (
+        <ConfirmModal
+          title="Delete Automation Rule"
+          description={`Are you sure you want to delete "${ruleToDelete.name}"? This action cannot be undone.`}
+          confirmLabel="Delete Rule"
+          submitting={deleting}
+          onConfirm={confirmDeleteRule}
+          onCancel={() => {
+            if (!deleting) setRuleToDelete(null);
+          }}
+        />
+      )}
     </div>
   );
 }

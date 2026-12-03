@@ -146,7 +146,6 @@ export const DEMO_REPOS = [
     is_active: true,
     webhook_id: 9001,
     has_slack_webhook: true,
-    slack_webhook_url: null,
   },
   {
     id: 'demo-repo-2',
@@ -157,7 +156,6 @@ export const DEMO_REPOS = [
     is_active: true,
     webhook_id: 9002,
     has_slack_webhook: false,
-    slack_webhook_url: null,
   },
 ];
 
