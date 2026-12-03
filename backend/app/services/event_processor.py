@@ -433,15 +433,12 @@ async def _execute_ast_security_scan(
 
     if not scan_report.is_safe and number:
         warning_md = f"{scan_report.generate_markdown_summary()}\n\n{idempotency_marker}"
-        try:
-            await GitHubClient.add_comment_to_issue(
-                github_token, repository.owner, repository.name, number, warning_md
-            )
-            await GitHubClient.add_label_to_issue(
-                github_token, repository.owner, repository.name, number, "security:alert"
-            )
-        except Exception as gh_err:
-            logger.warning("Could not post AST security warning to GitHub: %s", gh_err)
+        await GitHubClient.add_comment_to_issue(
+            github_token, repository.owner, repository.name, number, warning_md
+        )
+        await GitHubClient.add_label_to_issue(
+            github_token, repository.owner, repository.name, number, "security:alert"
+        )
 
     await stream_broker.broadcast("ast_scan:completed", {
         "event_id": str(event.id),
@@ -480,24 +477,25 @@ async def _execute_ai_pr_review(
         details["fallback_reason"] = review_result["fallback_reason"]
 
     if number:
-        try:
-            review_comment_with_marker = f"{review_result['review_comment']}\n\n{idempotency_marker}"
-            await GitHubClient.add_comment_to_issue(
-                github_token, repository.owner, repository.name, number,
-                review_comment_with_marker
-            )
-            for lbl in review_result["suggested_labels"]:
-                try:
-                    await GitHubClient.add_label_to_issue(
-                        github_token, repository.owner, repository.name, number, lbl
-                    )
-                except Exception as lbl_err:
-                    logger.warning(
-                        "Failed to apply AI review label '%s' on %s#%s (%s).",
-                        lbl, repository.full_name, number, type(lbl_err).__name__
-                    )
-        except Exception as pr_post_err:
-            logger.warning("Could not post AI review to GitHub: %s", pr_post_err)
+        review_comment_with_marker = f"{review_result['review_comment']}\n\n{idempotency_marker}"
+        await GitHubClient.add_comment_to_issue(
+            github_token, repository.owner, repository.name, number,
+            review_comment_with_marker
+        )
+        failed_labels: List[Dict[str, str]] = []
+        for lbl in review_result["suggested_labels"]:
+            try:
+                await GitHubClient.add_label_to_issue(
+                    github_token, repository.owner, repository.name, number, lbl
+                )
+            except Exception as lbl_err:
+                logger.warning(
+                    "Failed to apply AI review label '%s' on %s#%s (%s).",
+                    lbl, repository.full_name, number, type(lbl_err).__name__
+                )
+                failed_labels.append({"label": lbl, "error": type(lbl_err).__name__})
+        if failed_labels:
+            details["failed_labels"] = failed_labels
 
     await stream_broker.broadcast("ai_review:posted", {
         "event_id": str(event.id),
@@ -523,23 +521,40 @@ async def _execute_auto_label_semantic(
     structure = AIReviewer._extract_code_structure(code_sample)
     labels = AIReviewer._generate_semantic_labels(title, body_text, report, structure)
 
+    applied_labels: List[str] = []
+    failed_labels: List[Dict[str, str]] = []
     if number:
         for lbl in labels:
             try:
                 await GitHubClient.add_label_to_issue(
                     github_token, repository.owner, repository.name, number, lbl
                 )
+                applied_labels.append(lbl)
             except Exception as lbl_err:
                 logger.warning(
                     "Failed to apply semantic label '%s' on %s#%s (%s).",
                     lbl, repository.full_name, number, type(lbl_err).__name__
                 )
+                failed_labels.append({"label": lbl, "error": type(lbl_err).__name__})
+
+    result_details: Dict[str, Any] = {"labels": labels}
+    if applied_labels:
+        result_details["applied_labels"] = applied_labels
+    if failed_labels:
+        result_details["failed_labels"] = failed_labels
+
+    if number and labels and not applied_labels:
+        result_details["_action_failed"] = True
+        result_details["error"] = (
+            f"Failed to apply semantic labels on {repository.full_name}#{number}."
+        )
+        return result_details
 
     await stream_broker.broadcast("labels:applied", {
         "event_id": str(event.id),
-        "labels": labels
+        "labels": applied_labels if number else labels
     }, user_id=target_user_id)
-    return {"labels": labels}
+    return result_details
 
 
 async def _dispatch_action(
@@ -742,6 +757,13 @@ async def _process_core(
                         event=event,
                         target_user_id=target_user_id,
                     )
+                    if isinstance(details, dict) and details.pop("_action_failed", False):
+                        status_str = "failed"
+                        logger.error(
+                            "Action '%s' reported failure: %s",
+                            action_type,
+                            details.get("error", "unknown failure"),
+                        )
                 except Exception as action_err:
                     logger.error("Failed action '%s': %s", action_type, str(action_err), exc_info=True)
                     status_str = "failed"
