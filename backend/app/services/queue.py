@@ -191,7 +191,7 @@ class EventQueue:
             if self._is_running:
                 return
             self._is_running = True
-            if self._redis is None:
+            if self._redis is None and not self._is_redis_available and self.metrics["backend"] == "initializing":
                 await self.connect()
             self._worker_task = asyncio.create_task(self._worker_loop())
             self._recovery_task = asyncio.create_task(self._recovery_loop())

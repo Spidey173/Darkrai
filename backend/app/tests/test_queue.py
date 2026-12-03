@@ -504,6 +504,7 @@ async def test_worker_retry_backoff_does_not_block_healthy_events(monkeypatch):
     await queue.enqueue(healthy_id, str(uuid.uuid4()))
 
     await queue.start_worker()
+    assert queue.metrics["backend"] == "in_memory"
     try:
         # Healthy event must be processed well before the 1.5s retry backoff expires
         for _ in range(30):
