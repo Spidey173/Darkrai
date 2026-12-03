@@ -33,17 +33,21 @@ COPY backend/requirements.lock /app/requirements.lock
 RUN pip install --no-cache-dir --no-index --find-links=/wheels -r requirements.lock && \
     rm -rf /wheels
 
-# Copy application source code
+# Copy packaging metadata and application source code
+COPY pyproject.toml README.md /app/
 COPY backend /app/backend
-COPY pytest.ini /app/pytest.ini
+
+# Install backend package in editable mode consistent with CI
+RUN pip install --no-cache-dir "setuptools>=68.0" && \
+    pip install --no-cache-dir --no-deps --no-build-isolation -e . && \
+    pip uninstall -y setuptools
 
 # Grant darkrai ownership
 RUN chown -R darkrai:darkrai /app
 
 USER darkrai
 
-ENV PYTHONPATH=/app \
-    PYTHONUNBUFFERED=1 \
+ENV PYTHONUNBUFFERED=1 \
     APP_ENV=production
 
 EXPOSE 8000

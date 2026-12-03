@@ -72,8 +72,8 @@ async def test_repository_slack_credential_protection(client: AsyncClient, db_se
     assert res.status_code == 201
     repo_data = res.json()
 
-    # Verify secret plaintext URL is NEVER returned in response
-    assert repo_data["slack_webhook_url"] is None
+    # Verify secret plaintext URL is NEVER returned or exposed in response
+    assert "slack_webhook_url" not in repo_data
     assert repo_data["has_slack_webhook"] is True
     repo_id = repo_data["id"]
 
@@ -87,7 +87,7 @@ async def test_repository_slack_credential_protection(client: AsyncClient, db_se
     assert list_res.status_code == 200
     found = [r for r in list_res.json() if r["id"] == repo_id][0]
     assert found["has_slack_webhook"] is True
-    assert found["slack_webhook_url"] is None
+    assert "slack_webhook_url" not in found
 
     # Test rotating the credential via PATCH /api/v1/repos/{id}/slack-webhook
     new_slack_url = "https://hooks.slack.com/services/T99/B99/NEW_ROTATED_KEY"
@@ -98,7 +98,7 @@ async def test_repository_slack_credential_protection(client: AsyncClient, db_se
     )
     assert patch_res.status_code == 200
     assert patch_res.json()["has_slack_webhook"] is True
-    assert patch_res.json()["slack_webhook_url"] is None
+    assert "slack_webhook_url" not in patch_res.json()
 
     await db_session.refresh(db_repo)
     assert decrypt_token(db_repo.slack_webhook_url_encrypted) == new_slack_url
@@ -111,7 +111,7 @@ async def test_repository_slack_credential_protection(client: AsyncClient, db_se
     )
     assert clear_res.status_code == 200
     assert clear_res.json()["has_slack_webhook"] is False
-    assert clear_res.json()["slack_webhook_url"] is None
+    assert "slack_webhook_url" not in clear_res.json()
 
     await db_session.refresh(db_repo)
     assert db_repo.slack_webhook_url_encrypted is None
@@ -249,30 +249,29 @@ async def test_recovery_scanner_detects_worker_lease_expiration_and_dlq(db_sessi
     assert "lease expired" in evt.error_message
 
 def test_env_files_not_tracked_and_examples_clean():
-    """Verifies that .env.example files exist with safe placeholders and no real secrets."""
+    """Verifies that .env.example files exist with safe placeholders and no duplicate backend/.env.example."""
     from pathlib import Path
     root_dir = Path(__file__).resolve().parent.parent.parent.parent
     
-    # Check example files exist
+    # Check example files exist (single canonical root .env.example + frontend/.env.example)
     root_example = root_dir / ".env.example"
     backend_example = root_dir / "backend" / ".env.example"
     frontend_example = root_dir / "frontend" / ".env.example"
     
     assert root_example.exists(), ".env.example must exist at repository root"
-    assert backend_example.exists(), "backend/.env.example must exist"
+    assert not backend_example.exists(), "backend/.env.example should not duplicate root .env.example"
     assert frontend_example.exists(), "frontend/.env.example must exist"
 
-    # Verify placeholder cleanliness in root and backend .env.example
-    for p in (root_example, backend_example):
-        content = p.read_text()
-        assert 'SECRET_KEY=""' in content
-        assert 'ENCRYPTION_KEY=""' in content
-        assert "your_github_client_secret" in content
-        assert "your_github_webhook_secret" in content
-        # Ensure no real secret values appear in example files
-        assert "ghp_" not in content
-        assert "AKIA" not in content
-        assert "darkrai_webhook_sec_" not in content
+    # Verify placeholder cleanliness in root .env.example
+    content = root_example.read_text()
+    assert 'SECRET_KEY=""' in content
+    assert 'ENCRYPTION_KEY=""' in content
+    assert "your_github_client_secret" in content
+    assert "your_github_webhook_secret" in content
+    # Ensure no real secret values appear in example files
+    assert "ghp_" not in content
+    assert "AKIA" not in content
+    assert "darkrai_webhook_sec_" not in content
 
 def test_docker_and_compose_configuration():
     """Verifies that non-root multi-stage Dockerfile and full docker-compose exist with required services."""
@@ -280,12 +279,20 @@ def test_docker_and_compose_configuration():
     root_dir = Path(__file__).resolve().parent.parent.parent.parent
 
     dockerfile = root_dir / "Dockerfile"
+    frontend_dockerfile = root_dir / "frontend" / "Dockerfile"
     compose_file = root_dir / "docker-compose.yml"
     lockfile = root_dir / "backend" / "requirements.lock"
+    dev_reqs = root_dir / "backend" / "requirements-dev.txt"
 
     assert dockerfile.exists(), "Dockerfile must exist"
+    assert frontend_dockerfile.exists(), "frontend/Dockerfile must exist"
     assert compose_file.exists(), "docker-compose.yml must exist"
     assert lockfile.exists(), "backend/requirements.lock must exist"
+    assert dev_reqs.exists(), "backend/requirements-dev.txt must exist"
+
+    lock_text = lockfile.read_text()
+    assert "pytest" not in lock_text, "pytest test packages must live in requirements-dev.txt, not runtime lockfile"
+    assert "pytest" in dev_reqs.read_text()
 
     df_text = dockerfile.read_text()
     assert "AS builder" in df_text, "Dockerfile must use multi-stage build"
@@ -293,7 +300,7 @@ def test_docker_and_compose_configuration():
     assert "HEALTHCHECK" in df_text, "Dockerfile must include container healthcheck"
 
     compose_text = compose_file.read_text()
-    for svc in ("api:", "worker:", "redis:", "postgres:"):
+    for svc in ("api:", "worker:", "frontend:", "redis:", "postgres:"):
         assert svc in compose_text, f"docker-compose must define service {svc}"
 
 def test_pyjwt_session_token_flow():
