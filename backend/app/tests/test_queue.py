@@ -479,3 +479,38 @@ async def test_dashboard_queue_telemetry_tenant_isolation(
     for obj in (repo_a, repo_b, tenant_a, tenant_b, tenant_empty):
         await db_session.delete(obj)
     await db_session.commit()
+
+
+@pytest.mark.asyncio
+async def test_worker_retry_backoff_does_not_block_healthy_events(monkeypatch):
+    """Verifies that a failed event's retry backoff is offloaded so healthy events behind it run immediately."""
+    queue = EventQueue()
+    queue._is_redis_available = False
+    queue.metrics["backend"] = "in_memory"
+
+    processed: list[str] = []
+    failing_id = str(uuid.uuid4())
+    healthy_id = str(uuid.uuid4())
+
+    async def mock_processor(event_id: str):
+        processed.append(event_id)
+        if event_id == failing_id:
+            raise RuntimeError("Transient error on first event")
+
+    import backend.app.services.event_processor as ep
+    monkeypatch.setattr(ep, "process_webhook_event", mock_processor)
+
+    await queue.enqueue(failing_id, str(uuid.uuid4()))
+    await queue.enqueue(healthy_id, str(uuid.uuid4()))
+
+    await queue.start_worker()
+    try:
+        # Healthy event must be processed well before the 1.5s retry backoff expires
+        for _ in range(30):
+            if healthy_id in processed:
+                break
+            await asyncio.sleep(0.02)
+        assert failing_id in processed
+        assert healthy_id in processed
+    finally:
+        await queue.stop_worker()

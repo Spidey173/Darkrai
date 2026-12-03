@@ -42,6 +42,7 @@ class EventQueue:
         self._memory_idempotency: Dict[str, float] = {}  # delivery_id -> expiry timestamp
         self._worker_task: Optional[asyncio.Task] = None
         self._recovery_task: Optional[asyncio.Task] = None
+        self._retry_tasks: set[asyncio.Task] = set()
         self._is_running: bool = False
         self._lock = asyncio.Lock()
 
@@ -214,6 +215,12 @@ class EventQueue:
                 except asyncio.CancelledError:
                     pass
                 self._recovery_task = None
+            if self._retry_tasks:
+                pending_retries = list(self._retry_tasks)
+                for task in pending_retries:
+                    task.cancel()
+                await asyncio.gather(*pending_retries, return_exceptions=True)
+                self._retry_tasks.clear()
             if self._redis:
                 try:
                     if hasattr(self._redis, "aclose"):
@@ -224,6 +231,21 @@ class EventQueue:
                     pass
                 self._redis = None
             logger.info("Darkrai Queue Worker stopped (worker_id=%s).", self.worker_id)
+
+    async def _requeue_after_delay(self, item: Dict[str, Any], delay_seconds: float) -> None:
+        """Sleeps for the backoff duration off the main loop, then re-enqueues the item."""
+        try:
+            await asyncio.sleep(delay_seconds)
+            if not self._is_running:
+                return
+            if self._is_redis_available and self._redis:
+                await self._redis.lpush(self.QUEUE_KEY, json.dumps(item))
+            else:
+                await self._memory_queue.put(item)
+        except asyncio.CancelledError:
+            return
+        except Exception as exc:
+            logger.error("Failed to re-enqueue event %s after delay: %s", item.get("event_id"), exc)
 
     async def _worker_loop(self) -> None:
         """Main consumer loop with exponential backoff and Dead-Letter Queue."""
@@ -289,11 +311,11 @@ class EventQueue:
                             "error": str(proc_err)
                         }, level="WARNING")
 
-                        await asyncio.sleep(backoff_seconds)
-                        if self._is_redis_available and self._redis:
-                            await self._redis.lpush(self.QUEUE_KEY, json.dumps(item))
-                        else:
-                            await self._memory_queue.put(item)
+                        retry_task = asyncio.create_task(
+                            self._requeue_after_delay(item, backoff_seconds)
+                        )
+                        self._retry_tasks.add(retry_task)
+                        retry_task.add_done_callback(self._retry_tasks.discard)
                     else:
                         item["failed_at"] = datetime.now(timezone.utc).isoformat()
                         item["final_error"] = str(proc_err)
