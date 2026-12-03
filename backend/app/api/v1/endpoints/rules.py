@@ -13,6 +13,7 @@ from backend.app.schemas.rule import RuleCreate, RuleResponse
 logger = logging.getLogger("app.api.v1.rules")
 router = APIRouter()
 
+
 async def _get_user_repository(repo_id: UUID, user_id: UUID, db: AsyncSession) -> Repository:
     """Helper to verify that a repository exists and is owned by the current authenticated user."""
     result = await db.execute(
@@ -26,6 +27,7 @@ async def _get_user_repository(repo_id: UUID, user_id: UUID, db: AsyncSession) -
         )
     return repo
 
+
 @router.get("/repos/{repo_id}/rules", response_model=List[RuleResponse])
 async def list_repository_rules(
     repo_id: UUID,
@@ -34,11 +36,12 @@ async def list_repository_rules(
 ) -> List[Rule]:
     """Returns the list of automation rules for the connected repository."""
     await _get_user_repository(repo_id, current_user.id, db)
-    
+
     result = await db.execute(
         select(Rule).where(Rule.repository_id == repo_id).order_by(Rule.created_at.desc())
     )
-    return result.scalars().all()
+    return list(result.scalars().all())
+
 
 @router.post("/repos/{repo_id}/rules", response_model=RuleResponse, status_code=status.HTTP_201_CREATED)
 async def create_repository_rule(
@@ -49,19 +52,49 @@ async def create_repository_rule(
 ) -> Rule:
     """Creates a custom automation rule for a connected repository."""
     await _get_user_repository(repo_id, current_user.id, db)
-    
+
     new_rule = Rule(
         repository_id=repo_id,
         name=payload.name,
         event_type=payload.event_type,
-        conditions=payload.conditions,
-        actions=payload.actions,
+        conditions=payload.conditions.model_dump(exclude_none=True),
+        actions=[action.model_dump() for action in payload.actions],
         is_active=True
     )
     db.add(new_rule)
     await db.commit()
     await db.refresh(new_rule)
     return new_rule
+
+
+@router.put("/rules/{rule_id}", response_model=RuleResponse)
+async def update_repository_rule(
+    rule_id: UUID,
+    payload: RuleCreate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+) -> Rule:
+    """Updates an existing automation rule owned by the authenticated user."""
+    result = await db.execute(
+        select(Rule)
+        .join(Repository, Rule.repository_id == Repository.id)
+        .where(Rule.id == rule_id, Repository.user_id == current_user.id)
+    )
+    rule = result.scalar_one_or_none()
+    if not rule:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Rule not found or access denied."
+        )
+
+    rule.name = payload.name
+    rule.event_type = payload.event_type
+    rule.conditions = payload.conditions.model_dump(exclude_none=True)
+    rule.actions = [action.model_dump() for action in payload.actions]
+    await db.commit()
+    await db.refresh(rule)
+    return rule
+
 
 @router.patch("/rules/{rule_id}/toggle", response_model=RuleResponse)
 async def toggle_rule_activation(
@@ -70,7 +103,6 @@ async def toggle_rule_activation(
     db: AsyncSession = Depends(get_db)
 ) -> Rule:
     """Toggles the active state of an automation rule."""
-    # Find rule and verify repository ownership
     result = await db.execute(
         select(Rule)
         .join(Repository, Rule.repository_id == Repository.id)
@@ -87,6 +119,7 @@ async def toggle_rule_activation(
     await db.commit()
     await db.refresh(rule)
     return rule
+
 
 @router.delete("/rules/{rule_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_repository_rule(

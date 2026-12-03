@@ -163,3 +163,58 @@ index abc1234..def5678 100644
     assert result["risk_score"] == 0
     assert "security:verified" in result["suggested_labels"]
     assert "kind:feature" in result["suggested_labels"]
+
+
+@pytest.mark.asyncio
+async def test_gemini_http_review_success_and_observable_fallback():
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from backend.app.core.config import settings
+
+    orig_gemini = settings.GEMINI_API_KEY
+    orig_openai = settings.OPENAI_API_KEY
+    try:
+        settings.GEMINI_API_KEY = "dummy-gemini-key"
+        settings.OPENAI_API_KEY = ""
+
+        ok_resp = MagicMock()
+        ok_resp.status_code = 200
+        ok_resp.json.return_value = {
+            "candidates": [
+                {"content": {"parts": [{"text": "### Executive Summary\nGemini HTTP review passed."}]}}
+            ]
+        }
+        mock_client = AsyncMock()
+        mock_client.post.return_value = ok_resp
+        mock_client.__aenter__.return_value = mock_client
+        mock_client.__aexit__.return_value = None
+
+        with patch("backend.app.services.ai_reviewer.httpx.AsyncClient", return_value=mock_client):
+            result = await AIReviewer.review_pull_request(
+                pr_title="feat: add helper",
+                pr_body="Adds helper",
+                diff_or_code="def helper(x):\n    return x + 1\n",
+            )
+            assert result["provider"] == "gemini"
+            assert result["fallback_reason"] is None
+            assert "Gemini HTTP review passed." in result["review_comment"]
+            call_kwargs = mock_client.post.call_args.kwargs
+            assert call_kwargs["headers"]["x-goog-api-key"] == "dummy-gemini-key"
+            assert "dummy-gemini-key" not in mock_client.post.call_args.args[0]
+
+        err_resp = MagicMock()
+        err_resp.status_code = 503
+        mock_client.post.return_value = err_resp
+
+        with patch("backend.app.services.ai_reviewer.httpx.AsyncClient", return_value=mock_client):
+            fallback_res = await AIReviewer.review_pull_request(
+                pr_title="feat: add helper",
+                pr_body="Adds helper",
+                diff_or_code="def helper(x):\n    return x + 1\n",
+            )
+            assert fallback_res["provider"] == "ast_heuristic_engine"
+            assert fallback_res["fallback_reason"] is not None
+            assert "gemini_empty_or_error_response" in fallback_res["fallback_reason"]
+    finally:
+        settings.GEMINI_API_KEY = orig_gemini
+        settings.OPENAI_API_KEY = orig_openai
+

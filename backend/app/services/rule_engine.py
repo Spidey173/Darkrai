@@ -2,6 +2,8 @@ import logging
 import re
 from typing import Dict, Any, Union, List, Optional
 
+from backend.app.schemas.rule import MAX_REGEX_PATTERN_LENGTH
+
 logger = logging.getLogger("app.services.rule_engine")
 
 class RuleEngine:
@@ -64,8 +66,15 @@ class RuleEngine:
                 return False
 
         if operator == "regex_match":
+            pattern_str = str(target_value) if target_value is not None else ""
+            if not pattern_str.strip() or len(pattern_str) > MAX_REGEX_PATTERN_LENGTH:
+                logger.warning(
+                    "Rejected regex_match pattern (empty or exceeds %d characters).",
+                    MAX_REGEX_PATTERN_LENGTH,
+                )
+                return False
             try:
-                pattern = re.compile(str(target_value), re.IGNORECASE)
+                pattern = re.compile(pattern_str, re.IGNORECASE)
                 return bool(pattern.search(str(actual_value)))
             except re.error as err:
                 logger.warning("Invalid regex '%s' in rule: %s", target_value, err)

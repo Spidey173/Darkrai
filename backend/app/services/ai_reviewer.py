@@ -72,8 +72,14 @@ def build_review_user_prompt(title: str, body: str, diff: str, ast_report: ASTAn
 class AIReviewer:
     """
     Automated PR Code Reviewer combining AST static analysis with LLM reasoning.
-    Supports Google Gemini, OpenAI, and deterministic heuristic fallback.
+    Supports Google Gemini (via httpx REST API), OpenAI (via httpx REST API),
+    and deterministic heuristic fallback with observable fallback reasons.
     """
+
+    GEMINI_API_URL = (
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent"
+    )
+    OPENAI_API_URL = "https://api.openai.com/v1/chat/completions"
 
     @classmethod
     async def review_pull_request(
@@ -85,7 +91,8 @@ class AIReviewer:
     ) -> Dict[str, Any]:
         """
         Executes an end-to-end automated code review on a pull request.
-        Returns formatted markdown comment and semantic classifications.
+        Returns formatted markdown comment, provider used, fallback reason (if any),
+        and semantic classifications.
         """
         # 1. Run static AST security analysis
         ast_report = ASTSecurityLinter.analyze_code(diff_or_code, filename=filename)
@@ -95,10 +102,11 @@ class AIReviewer:
 
         # 3. Generate review narrative
         review_markdown = ""
-        provider_used = "heuristic"
+        provider_used = "ast_heuristic_engine"
+        fallback_reasons: List[str] = []
 
         # Try Google Gemini if configured
-        if settings.GEMINI_API_KEY:
+        if settings.GEMINI_API_KEY and settings.GEMINI_API_KEY.strip():
             try:
                 gemini_review = await cls._generate_gemini_review(
                     pr_title, pr_body, diff_or_code, ast_report, code_structure
@@ -106,11 +114,17 @@ class AIReviewer:
                 if gemini_review:
                     review_markdown = gemini_review
                     provider_used = "gemini"
+                else:
+                    fallback_reasons.append("gemini_empty_or_error_response")
             except Exception as e:
                 logger.warning("Gemini API review generation failed: %s. Falling back.", e)
+                fallback_reasons.append(f"gemini_error:{type(e).__name__}")
+        else:
+            logger.info("GEMINI_API_KEY is not configured; skipping Gemini PR review.")
+            fallback_reasons.append("gemini_api_key_missing")
 
         # Try OpenAI if configured and Gemini was not used
-        if not review_markdown and settings.OPENAI_API_KEY:
+        if not review_markdown and settings.OPENAI_API_KEY and settings.OPENAI_API_KEY.strip():
             try:
                 openai_review = await cls._generate_openai_review(
                     pr_title, pr_body, diff_or_code, ast_report, code_structure
@@ -118,11 +132,22 @@ class AIReviewer:
                 if openai_review:
                     review_markdown = openai_review
                     provider_used = "openai"
+                else:
+                    fallback_reasons.append("openai_empty_or_error_response")
             except Exception as e:
                 logger.warning("OpenAI API review generation failed: %s. Falling back.", e)
+                fallback_reasons.append(f"openai_error:{type(e).__name__}")
+        elif not review_markdown:
+            fallback_reasons.append("openai_api_key_missing")
 
         # Resilient fallback: AST-grounded structured reviewer
+        fallback_reason: Optional[str] = None
         if not review_markdown:
+            fallback_reason = ", ".join(fallback_reasons) if fallback_reasons else "llm_unavailable"
+            logger.info(
+                "AI PR review using deterministic AST heuristic engine (reason: %s).",
+                fallback_reason,
+            )
             review_markdown = cls._generate_deterministic_review(
                 pr_title, pr_body, ast_report, code_structure
             )
@@ -134,6 +159,7 @@ class AIReviewer:
         return {
             "review_comment": review_markdown,
             "provider": provider_used,
+            "fallback_reason": fallback_reason,
             "ast_report": ast_report.to_dict(),
             "suggested_labels": labels,
             "is_safe": ast_report.is_safe,
@@ -285,26 +311,48 @@ class AIReviewer:
         ast_report: ASTAnalysisReport,
         structure: Dict[str, Any]
     ) -> Optional[str]:
-        """Calls Google Gemini API using hardened prompt, low temperature, and injection isolation."""
+        """Calls Google Gemini REST API via httpx with anti-injection delimiters and header auth."""
+        headers = {
+            "x-goog-api-key": settings.GEMINI_API_KEY.strip(),
+            "Content-Type": "application/json",
+        }
+        prompt = build_review_user_prompt(title, body, diff, ast_report)
+        payload = {
+            "system_instruction": {
+                "parts": [{"text": REVIEW_SYSTEM_PROMPT}],
+            },
+            "contents": [
+                {
+                    "role": "user",
+                    "parts": [{"text": prompt}],
+                }
+            ],
+            "generationConfig": {
+                "temperature": 0.1,
+                "maxOutputTokens": 1500,
+            },
+        }
         try:
-            import google.generativeai as genai
-            genai.configure(api_key=settings.GEMINI_API_KEY)
-            prompt = build_review_user_prompt(title, body, diff, ast_report)
-            gen_config = {"temperature": 0.1, "max_output_tokens": 1500}
-            try:
-                model = genai.GenerativeModel(
-                    "gemini-1.5-flash",
-                    system_instruction=REVIEW_SYSTEM_PROMPT,
-                    generation_config=gen_config
-                )
-                response = await model.generate_content_async(prompt)
-            except TypeError:
-                model = genai.GenerativeModel("gemini-1.5-flash", generation_config=gen_config)
-                combined = f"{REVIEW_SYSTEM_PROMPT}\n\n{prompt}"
-                response = await model.generate_content_async(combined)
-            return response.text
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                resp = await client.post(cls.GEMINI_API_URL, headers=headers, json=payload)
+                if resp.status_code != 200:
+                    logger.warning(
+                        "Gemini REST API returned non-200 status %d. Falling back.",
+                        resp.status_code,
+                    )
+                    return None
+                data = resp.json()
+                candidates = data.get("candidates") or []
+                if not candidates:
+                    logger.warning("Gemini REST API returned no candidates.")
+                    return None
+                parts = (candidates[0].get("content") or {}).get("parts") or []
+                text = "".join(
+                    part.get("text", "") for part in parts if isinstance(part, dict)
+                ).strip()
+                return text or None
         except Exception as e:
-            logger.error("Gemini invocation error: %s", e)
+            logger.error("Gemini HTTP invocation error: %s", e)
             return None
 
     @classmethod
@@ -317,9 +365,8 @@ class AIReviewer:
         structure: Dict[str, Any]
     ) -> Optional[str]:
         """Calls OpenAI Chat Completion API with anti-injection XML delimiters and strict grounding."""
-        url = "https://api.openai.com/v1/chat/completions"
         headers = {
-            "Authorization": f"Bearer {settings.OPENAI_API_KEY}",
+            "Authorization": f"Bearer {settings.OPENAI_API_KEY.strip()}",
             "Content-Type": "application/json"
         }
         prompt = build_review_user_prompt(title, body, diff, ast_report)
@@ -339,8 +386,12 @@ class AIReviewer:
             "max_tokens": 1500
         }
         async with httpx.AsyncClient(timeout=30.0) as client:
-            resp = await client.post(url, headers=headers, json=payload)
+            resp = await client.post(cls.OPENAI_API_URL, headers=headers, json=payload)
             if resp.status_code == 200:
                 data = resp.json()
                 return data["choices"][0]["message"]["content"]
+            logger.warning(
+                "OpenAI REST API returned non-200 status %d. Falling back.",
+                resp.status_code,
+            )
             return None

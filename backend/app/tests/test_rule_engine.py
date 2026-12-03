@@ -28,6 +28,9 @@ def test_rule_engine_regex_match():
     cond_ref = {"field": "pull_request.head.ref", "operator": "regex_match", "value": r"^hotfix/.*"}
     assert RuleEngine.evaluate_rule(payload, "pull_request", cond_ref)
 
+    cond_over_limit = {"field": "title", "operator": "regex_match", "value": "a" * 201}
+    assert not RuleEngine.evaluate_rule(payload, "pull_request", cond_over_limit)
+
 def test_rule_engine_in_list():
     payload = {
         "pull_request": {
