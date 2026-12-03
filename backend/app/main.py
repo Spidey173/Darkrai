@@ -97,7 +97,7 @@ if settings.BACKEND_CORS_ORIGINS:
 # Attach request-response performance and trace logging middleware
 app.add_middleware(LoggingMiddleware)
 
-# Include v1 routes under '/api/v1' path prefix
+# Include API routes under '/api/v1' path prefix
 app.include_router(api_router, prefix="/api/v1")
 
 @app.get("/")
