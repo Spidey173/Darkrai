@@ -573,3 +573,110 @@ async def test_is_dev_cookie_local_env_and_ws_rejects_query_token(
     assert exc_info.value.status_code == 401
 
 
+@pytest.mark.asyncio
+async def test_connect_repo_verifies_github_ownership_and_webhook_resolves_by_id(
+    client: AsyncClient, db_session: AsyncSession
+):
+    """
+    Verifies POST /api/v1/repos/connect enforces GitHub repo access & ID consistency,
+    and POST /api/v1/webhooks/github resolves by unique repository.id even if full_name changed.
+    """
+    import hashlib
+    import hmac
+    import json
+    from backend.app.core.config import settings
+
+    user = User(
+        github_user_id=951001,
+        github_username="owner_check_user",
+        github_access_token_encrypted=encrypt_token("tok_owner_check"),
+    )
+    db_session.add(user)
+    await db_session.commit()
+    await db_session.refresh(user)
+
+    headers = {"Authorization": f"Bearer {create_session_token(str(user.id))}"}
+    payload = {
+        "github_repo_id": 95100101,
+        "name": "target-repo",
+        "owner": "other-org",
+        "full_name": "other-org/target-repo",
+    }
+
+    # 1. Read-only permissions on GitHub -> 403 Forbidden
+    mock_resp_readonly = AsyncMock()
+    mock_resp_readonly.status_code = 200
+    mock_resp_readonly.json = lambda: {
+        "id": 95100101,
+        "name": "target-repo",
+        "owner": {"login": "other-org"},
+        "full_name": "other-org/target-repo",
+        "permissions": {"admin": False, "push": False, "pull": True},
+    }
+    with patch(
+        "backend.app.services.github_client.GitHubClient._request_with_backoff",
+        new_callable=AsyncMock,
+        return_value=mock_resp_readonly,
+    ):
+        res_readonly = await client.post("/api/v1/repos/connect", json=payload, headers=headers)
+        assert res_readonly.status_code == 403
+
+    # 2. Mismatched github_repo_id -> 400 Bad Request
+    with patch(
+        "backend.app.services.github_client.GitHubClient.verify_repo_access",
+        new_callable=AsyncMock,
+        return_value={
+            "id": 99999999,
+            "name": "target-repo",
+            "owner": {"login": "other-org"},
+            "full_name": "other-org/target-repo",
+            "permissions": {"admin": True, "push": True},
+        },
+    ):
+        res_mismatch = await client.post("/api/v1/repos/connect", json=payload, headers=headers)
+        assert res_mismatch.status_code == 400
+
+    # 3. Valid ownership -> 201 Created, and webhook lookup by repository.id succeeds even if full_name renamed
+    with patch(
+        "backend.app.services.github_client.GitHubClient.verify_repo_access",
+        new_callable=AsyncMock,
+        return_value={
+            "id": 95100101,
+            "name": "target-repo",
+            "owner": {"login": "owner_check_user"},
+            "full_name": "owner_check_user/target-repo",
+            "permissions": {"admin": True, "push": True},
+        },
+    ):
+        res_ok = await client.post("/api/v1/repos/connect", json=payload, headers=headers)
+        assert res_ok.status_code == 201
+        assert res_ok.json()["full_name"] == "owner_check_user/target-repo"
+
+    hook_payload = {
+        "action": "opened",
+        "issue": {"number": 1, "title": "Renamed repo issue"},
+        "repository": {
+            "id": 95100101,
+            "full_name": "owner_check_user/renamed-repo",
+        },
+    }
+    raw_bytes = json.dumps(hook_payload).encode("utf-8")
+    sig = "sha256=" + hmac.new(
+        settings.GITHUB_WEBHOOK_SECRET.strip().encode("utf-8"),
+        raw_bytes,
+        hashlib.sha256,
+    ).hexdigest()
+    hook_res = await client.post(
+        "/api/v1/webhooks/github",
+        content=raw_bytes,
+        headers={
+            "Content-Type": "application/json",
+            "X-GitHub-Event": "issues",
+            "X-GitHub-Delivery": str(uuid.uuid4()),
+            "X-Hub-Signature-256": sig,
+        },
+    )
+    assert hook_res.status_code == 202
+
+
+

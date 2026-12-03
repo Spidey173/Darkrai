@@ -102,21 +102,39 @@ async def github_webhook_receiver(
             detail="Missing repository metadata in payload."
         )
 
+    repo_github_id = repo_data.get("id")
     repo_name = repo_data.get("full_name")
-    if not repo_name or not isinstance(repo_name, str):
+    has_valid_id = isinstance(repo_github_id, int) and not isinstance(repo_github_id, bool)
+    has_valid_name = isinstance(repo_name, str) and bool(repo_name.strip())
+
+    if not has_valid_id and not has_valid_name:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Missing repository full_name in payload."
+            detail="Missing repository identifier in payload."
         )
 
-    result = await db.execute(
-        select(Repository)
-        .options(joinedload(Repository.user), selectinload(Repository.rules))
-        .where(Repository.full_name == repo_name)
-    )
-    resolved_repo = result.scalar_one_or_none()
+    resolved_repo = None
+    if has_valid_id:
+        id_result = await db.execute(
+            select(Repository)
+            .options(joinedload(Repository.user), selectinload(Repository.rules))
+            .where(Repository.github_repo_id == repo_github_id)
+        )
+        resolved_repo = id_result.scalar_one_or_none()
+
+    if not resolved_repo and has_valid_name:
+        name_result = await db.execute(
+            select(Repository)
+            .options(joinedload(Repository.user), selectinload(Repository.rules))
+            .where(Repository.full_name == repo_name)
+        )
+        resolved_repo = name_result.scalars().first()
+
     if not resolved_repo:
-        logger.warning("Received event for unconnected repository '%s'.", repo_name)
+        logger.warning(
+            "Received event for unconnected repository (id=%s, full_name=%s).",
+            repo_github_id, repo_name
+        )
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Repository not connected to database."

@@ -306,11 +306,22 @@ async def test_cookie_csrf_protection_on_state_changing_routes(client: AsyncClie
     assert "CSRF validation failed" in res_blocked.json()["detail"]
 
     # 2. With X-Requested-With header -> Allowed (201)
-    res_allowed = await client.post(
-        "/api/v1/repos/connect",
-        json=repo_payload,
-        headers={"X-Requested-With": "XMLHttpRequest"}
-    )
+    with patch(
+        "backend.app.services.github_client.GitHubClient.verify_repo_access",
+        new_callable=AsyncMock,
+        return_value={
+            "id": 888111,
+            "name": "csrf-test",
+            "owner": {"login": "csrf_user"},
+            "full_name": "csrf_user/csrf-test",
+            "permissions": {"admin": True, "push": True},
+        },
+    ):
+        res_allowed = await client.post(
+            "/api/v1/repos/connect",
+            json=repo_payload,
+            headers={"X-Requested-With": "XMLHttpRequest"}
+        )
     assert res_allowed.status_code == 201
 
     client.cookies.clear()

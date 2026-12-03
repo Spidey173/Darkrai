@@ -66,8 +66,35 @@ async def connect_repository(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ) -> Repository:
-    """Saves repository connection details."""
-    # 1. Prevent duplicate connections
+    """Verifies GitHub repository ownership/access and saves repository connection details."""
+    # 1. Verify ownership / write permissions against GitHub API
+    github_token = decrypt_token(current_user.github_access_token_encrypted)
+    try:
+        gh_repo = await GitHubClient.verify_repo_access(github_token, payload.owner, payload.name)
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error("Failed verifying GitHub repo access for %s: %s", payload.full_name, str(e), exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Failed to verify repository access with GitHub API."
+        )
+
+    if gh_repo.get("id") != payload.github_repo_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Repository ID does not match GitHub metadata."
+        )
+
+    canonical_name = gh_repo.get("name") or payload.name
+    canonical_owner = (
+        gh_repo.get("owner", {}).get("login")
+        if isinstance(gh_repo.get("owner"), dict)
+        else None
+    ) or payload.owner
+    canonical_full_name = gh_repo.get("full_name") or payload.full_name
+
+    # 2. Prevent duplicate connections
     dup_result = await db.execute(
         select(Repository).where(Repository.github_repo_id == payload.github_repo_id)
     )
@@ -77,18 +104,18 @@ async def connect_repository(
             detail="Repository is already connected."
         )
 
-    # 2. Encrypt Slack Webhook if provided
+    # 3. Encrypt Slack Webhook if provided
     encrypted_slack_url = None
     if payload.slack_webhook_url and payload.slack_webhook_url.strip():
         encrypted_slack_url = encrypt_token(payload.slack_webhook_url.strip())
 
-    # 3. Save connected repository record (global GITHUB_WEBHOOK_SECRET is used for webhook registration & verification)
+    # 4. Save connected repository record (global GITHUB_WEBHOOK_SECRET is used for webhook registration & verification)
     new_repo = Repository(
         user_id=current_user.id,
         github_repo_id=payload.github_repo_id,
-        name=payload.name,
-        owner=payload.owner,
-        full_name=payload.full_name,
+        name=canonical_name,
+        owner=canonical_owner,
+        full_name=canonical_full_name,
         is_active=False,  # Start inactive until webhook registration is enabled
         webhook_secret_encrypted=None,
         slack_webhook_url_encrypted=encrypted_slack_url

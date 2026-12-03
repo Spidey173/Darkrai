@@ -46,16 +46,27 @@ async def test_connect_and_enable_repo_registers_global_webhook_secret(
     token = create_session_token(str(user.id))
     headers = {"Authorization": f"Bearer {token}"}
 
-    connect_res = await client.post(
-        "/api/v1/repos/connect",
-        json={
-            "github_repo_id": 90010101,
+    with patch(
+        "backend.app.services.github_client.GitHubClient.verify_repo_access",
+        new_callable=AsyncMock,
+        return_value={
+            "id": 90010101,
             "name": "hook-repo",
-            "owner": "hookowner",
+            "owner": {"login": "hookowner"},
             "full_name": "hookowner/hook-repo",
+            "permissions": {"admin": True, "push": True},
         },
-        headers=headers,
-    )
+    ):
+        connect_res = await client.post(
+            "/api/v1/repos/connect",
+            json={
+                "github_repo_id": 90010101,
+                "name": "hook-repo",
+                "owner": "hookowner",
+                "full_name": "hookowner/hook-repo",
+            },
+            headers=headers,
+        )
     assert connect_res.status_code == 201
     repo_id = connect_res.json()["id"]
 

@@ -75,6 +75,33 @@ class GitHubClient:
         return response.json()
 
     @classmethod
+    async def verify_repo_access(cls, access_token: str, owner: str, repo: str) -> Dict[str, Any]:
+        """Verifies the authenticated user has write/admin access to the target GitHub repository."""
+        url = f"https://api.github.com/repos/{owner}/{repo}"
+        response = await cls._request_with_backoff("GET", url, headers=cls._headers(access_token))
+        if response.status_code in (401, 403, 404):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You do not have permission to connect this GitHub repository."
+            )
+        if response.status_code != 200:
+            logger.error("Failed to verify GitHub repository %s/%s: %s", owner, repo, response.text)
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Failed to verify repository access with GitHub API."
+            )
+        data = response.json()
+        permissions = data.get("permissions")
+        if isinstance(permissions, dict) and not (
+            permissions.get("admin") or permissions.get("maintain") or permissions.get("push")
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Admin or push access on the GitHub repository is required to connect it."
+            )
+        return data
+
+    @classmethod
     async def create_webhook(cls, access_token: str, owner: str, repo: str, secret: str) -> int:
         """Registers a repository webhook callback on GitHub for issues and pull requests."""
         url = f"https://api.github.com/repos/{owner}/{repo}/hooks"

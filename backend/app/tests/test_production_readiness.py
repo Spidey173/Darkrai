@@ -1,6 +1,7 @@
 import os
 import uuid
 from datetime import datetime, timezone, timedelta
+from unittest.mock import AsyncMock, patch
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
@@ -68,7 +69,18 @@ async def test_repository_slack_credential_protection(client: AsyncClient, db_se
         "slack_webhook_url": secret_slack_url
     }
 
-    res = await client.post("/api/v1/repos/connect", json=connect_payload, headers=headers)
+    with patch(
+        "backend.app.services.github_client.GitHubClient.verify_repo_access",
+        new_callable=AsyncMock,
+        return_value={
+            "id": 999111,
+            "name": "secure-repo",
+            "owner": {"login": "secuser"},
+            "full_name": "secuser/secure-repo",
+            "permissions": {"admin": True, "push": True},
+        },
+    ):
+        res = await client.post("/api/v1/repos/connect", json=connect_payload, headers=headers)
     assert res.status_code == 201
     repo_data = res.json()
 
@@ -279,16 +291,22 @@ def test_docker_and_compose_configuration():
     root_dir = Path(__file__).resolve().parent.parent.parent.parent
 
     dockerfile = root_dir / "Dockerfile"
+    root_dockerignore = root_dir / ".dockerignore"
     frontend_dockerfile = root_dir / "frontend" / "Dockerfile"
     compose_file = root_dir / "docker-compose.yml"
     lockfile = root_dir / "backend" / "requirements.lock"
     dev_reqs = root_dir / "backend" / "requirements-dev.txt"
 
     assert dockerfile.exists(), "Dockerfile must exist"
+    assert root_dockerignore.exists(), "Root .dockerignore must exist"
     assert frontend_dockerfile.exists(), "frontend/Dockerfile must exist"
     assert compose_file.exists(), "docker-compose.yml must exist"
     assert lockfile.exists(), "backend/requirements.lock must exist"
     assert dev_reqs.exists(), "backend/requirements-dev.txt must exist"
+
+    di_text = root_dockerignore.read_text()
+    for ignored in (".git", ".env", "backend/.env", "frontend/node_modules", ".venv", ".coverage", "Demo"):
+        assert ignored in di_text, f".dockerignore must exclude {ignored}"
 
     lock_text = lockfile.read_text()
     assert "pytest" not in lock_text, "pytest test packages must live in requirements-dev.txt, not runtime lockfile"
