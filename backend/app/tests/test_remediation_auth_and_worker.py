@@ -262,13 +262,11 @@ async def test_dlq_replay_tenant_isolation_and_validation(
 @pytest.mark.asyncio
 async def test_api_lifespan_worker_gating_and_production_create_all():
     orig_embedded = settings.RUN_EMBEDDED_WORKER
-    orig_vercel = settings.VERCEL
     orig_env = settings.APP_ENV
     orig_testing = settings.TESTING
 
     try:
         settings.RUN_EMBEDDED_WORKER = False
-        settings.VERCEL = False
         settings.APP_ENV = "production"
         settings.TESTING = False
 
@@ -282,7 +280,6 @@ async def test_api_lifespan_worker_gating_and_production_create_all():
             mock_create_all.assert_not_called()
 
         settings.RUN_EMBEDDED_WORKER = True
-        settings.VERCEL = False
         settings.APP_ENV = "testing"
         settings.TESTING = True
 
@@ -293,7 +290,6 @@ async def test_api_lifespan_worker_gating_and_production_create_all():
             mock_stop.assert_awaited_once()
     finally:
         settings.RUN_EMBEDDED_WORKER = orig_embedded
-        settings.VERCEL = orig_vercel
         settings.APP_ENV = orig_env
         settings.TESTING = orig_testing
 

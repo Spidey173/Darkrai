@@ -17,10 +17,6 @@ frontend/.env.*
 !backend/.env.example
 !frontend/.env.example
 
-# Deployment metadata
-.vercel/
-.vercel
-
 # Node / Next.js
 node_modules/
 .next/

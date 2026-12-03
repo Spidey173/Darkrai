@@ -176,7 +176,7 @@ async def github_webhook_receiver(
     # 8. Dispatch processing: eliminate dual execution
     if x_github_event in ("issues", "pull_request"):
         if settings.EXECUTE_INLINE:
-            # Inline execution (e.g. serverless Vercel function)
+            # Inline synchronous execution (when EXECUTE_INLINE=true)
             from backend.app.services.event_processor import process_webhook_event
             try:
                 await process_webhook_event(

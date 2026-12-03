@@ -4,9 +4,8 @@ import sys
 import types
 from pathlib import Path
 
-# Vercel serverless mounts `backend/` directly as `/var/task` without an editable install
-# or parent `backend/` package directory. Only install the fallback shim when `backend.app`
-# is not resolvable through standard packaging or PYTHONPATH.
+# Ensure `backend.app` is importable even when running uvicorn directly from `backend/`
+# without an editable install or explicit PYTHONPATH.
 if importlib.util.find_spec("backend.app") is None:
     _backend_root = Path(__file__).resolve().parent.parent
     if str(_backend_root.parent) not in sys.path:
@@ -60,12 +59,12 @@ async def lifespan(app: FastAPI):
         )
 
     # Start Redis Pub/Sub subscriber bridge so worker broadcasts reach API WS/SSE clients
-    should_run_pubsub = bool(not settings.VERCEL and env not in ("test", "testing") and not settings.TESTING)
+    should_run_pubsub = bool(env not in ("test", "testing") and not settings.TESTING)
     if should_run_pubsub:
         await stream_broker.start_pubsub(subscribe=True)
 
-    # Start embedded background worker only when explicitly enabled (never in serverless Vercel)
-    should_run_embedded_worker = bool(settings.RUN_EMBEDDED_WORKER and not settings.VERCEL)
+    # Start embedded background worker only when explicitly enabled
+    should_run_embedded_worker = bool(settings.RUN_EMBEDDED_WORKER)
     if should_run_embedded_worker:
         await event_queue.start_worker()
     yield
