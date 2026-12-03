@@ -29,7 +29,7 @@ Instead of running `ast.parse()` on incomplete unified diff hunks, Darkrai fetch
 
 1. **No inter-procedural taint tracking**: Uses scope-local one-hop variable tracking; does not track aliasing (`e = eval; e(x)`) or cross-function data flow.
 2. **No per-repository event ordering**: Shared Redis queue (`BRPOP`) provides at-least-once execution without strict per-repo FIFO ordering.
-3. **Global webhook secret**: Uses a single `GITHUB_WEBHOOK_SECRET` rather than per-repository secrets.
+3. **Global webhook secret (V2 enhancement)**: Currently uses a single canonical `GITHUB_WEBHOOK_SECRET` so raw-byte HMAC verification completes before `json.loads()` or database lookups (mitigating unauthenticated parser/DB DoS). Supporting per-repository secret rotation via the existing `Repository.webhook_secret_encrypted` column is planned for V2 using a repository-scoped ingress URL (`/api/v1/webhooks/github/{repo_id}`), preserving pre-parse raw-byte signature verification.
 4. **Python only**: Non-Python files are skipped by the AST linter.
 5. **Non-atomic GitHub action idempotency**: Comment/label deduplication uses list-then-post checks with `<!-- darkrai-idempotency:{hash} -->` markers; concurrent redeliveries can still race.
 6. **Single-machine benchmark scope**: `benchmarks/sustained_ingest.py` measured ~95 req/s sustained (p50 10 ms, p95 20 ms, p99 63 ms, 0% errors) and saturated at 179 req/s on a 200 req/s target on a single API container and M1 laptop.
