@@ -2,8 +2,9 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { Flame, Webhook, Zap, GitBranch, ArrowRight, Github } from 'lucide-react';
+import { Flame, Webhook, Zap, GitBranch, ArrowRight, Github, Eye } from 'lucide-react';
 import styles from '../styles/landing.module.css';
+import { apiFetch } from '../lib/api';
 
 export default function Home() {
   const [authState, setAuthState] = useState<'loading' | 'authenticated' | 'guest'>('guest');
@@ -12,7 +13,7 @@ export default function Home() {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 3500);
 
-    fetch('/api/v1/auth/me', { signal: controller.signal })
+    apiFetch('/api/v1/auth/me', { signal: controller.signal })
       .then((res) => {
         clearTimeout(timer);
         if (res.ok) setAuthState('authenticated');
@@ -109,6 +110,14 @@ export default function Home() {
               <Github size={16} aria-hidden="true" />
               Continue with GitHub
             </a>
+            <Link
+              href="/dashboard?demo=1"
+              className={styles.btnSecondary}
+              aria-label="Explore read-only demo"
+            >
+              <Eye size={16} aria-hidden="true" />
+              Explore Read-Only Demo
+            </Link>
           </div>
         )}
       </section>

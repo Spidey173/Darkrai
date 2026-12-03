@@ -48,10 +48,8 @@ describe('RulesPage', () => {
 
     render(<RulesPage />);
 
-    // Wait for form to render
     await screen.findByLabelText(/Rule Name/i);
 
-    // Verify all 6 backend actions are exposed
     expect(screen.getByLabelText(/Run Python AST Security Scan/i)).toBeInTheDocument();
     expect(screen.getByLabelText(/Run AI Pull Request Review/i)).toBeInTheDocument();
     expect(screen.getByLabelText(/Auto-Label Semantically/i)).toBeInTheDocument();
@@ -59,7 +57,6 @@ describe('RulesPage', () => {
     expect(screen.getByLabelText(/Post Comment/i)).toBeInTheDocument();
     expect(screen.getByLabelText(/Send Slack Notification/i)).toBeInTheDocument();
 
-    // Fill out a pull_request rule with match-all and the 3 headline actions
     await user.type(screen.getByLabelText(/Rule Name/i), 'PR Security & AI Pipeline');
     await user.selectOptions(screen.getByLabelText(/Event Source/i), 'pull_request');
     await user.click(screen.getByLabelText(/Match all pull request events/i));
@@ -116,13 +113,126 @@ describe('RulesPage', () => {
     expect(postCalls).toHaveLength(0);
   });
 
-  it('loads an existing rule into edit mode and submits PUT on update', async () => {
+  it('supports creating compound advanced rules with ast_risk, regex_match, in_list, and is_false', async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      if (url === '/api/v1/repos/repo-123/rules' && init?.method === 'POST') {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({
+            id: 'rule-adv-1',
+            name: 'High Risk PR Gate',
+            event_type: 'pull_request',
+            conditions: {
+              match: 'any',
+              rules: [
+                { field: 'ast_risk', operator: 'gt', value: 70 },
+                { field: 'title', operator: 'regex_match', value: '^hotfix:' },
+                { field: 'base.ref', operator: 'in_list', value: ['main', 'release'] },
+                { field: 'is_safe', operator: 'is_false' },
+              ],
+            },
+            actions: [{ type: 'ast_security_scan', value: '' }],
+            is_active: true,
+          }),
+        });
+      }
+      return Promise.resolve({ ok: true, json: async () => [] });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<RulesPage />);
+    await screen.findByLabelText(/Rule Name/i);
+
+    await user.type(screen.getByLabelText(/Rule Name/i), 'High Risk PR Gate');
+    await user.selectOptions(screen.getByLabelText(/Event Source/i), 'pull_request');
+    await user.click(screen.getByLabelText(/Use Advanced Conditions/i));
+
+    // Condition 1 defaults to ast_risk gt 50 -> change value to 70
+    const val1 = screen.getByLabelText(/Condition 1 value/i);
+    await user.clear(val1);
+    await user.type(val1, '70');
+
+    // Add Condition 2: title regex_match ^hotfix:
+    await user.click(screen.getByRole('button', { name: /Add Condition/i }));
+    await user.selectOptions(screen.getByLabelText(/Compound Match Logic/i), 'any');
+    await user.selectOptions(screen.getByLabelText(/Condition 2 field/i), 'title');
+    await user.selectOptions(screen.getByLabelText(/Condition 2 operator/i), 'regex_match');
+    await user.type(screen.getByLabelText(/Condition 2 value/i), '^hotfix:');
+
+    // Add Condition 3: base.ref in_list main, release
+    await user.click(screen.getByRole('button', { name: /Add Condition/i }));
+    await user.selectOptions(screen.getByLabelText(/Condition 3 field/i), 'base.ref');
+    await user.selectOptions(screen.getByLabelText(/Condition 3 operator/i), 'in_list');
+    await user.type(screen.getByLabelText(/Condition 3 value/i), 'main, release');
+
+    // Add Condition 4: is_safe is_false (no value input rendered)
+    await user.click(screen.getByRole('button', { name: /Add Condition/i }));
+    await user.selectOptions(screen.getByLabelText(/Condition 4 field/i), 'is_safe');
+    await user.selectOptions(screen.getByLabelText(/Condition 4 operator/i), 'is_false');
+    expect(screen.queryByLabelText(/Condition 4 value/i)).not.toBeInTheDocument();
+
+    await user.click(screen.getByLabelText(/Run Python AST Security Scan/i));
+    await user.click(screen.getByRole('button', { name: /Save Rule/i }));
+
+    await waitFor(() => {
+      const postCall = fetchMock.mock.calls.find(
+        ([u, opts]) => u === '/api/v1/repos/repo-123/rules' && opts?.method === 'POST'
+      );
+      expect(postCall).toBeDefined();
+      const body = JSON.parse(postCall![1].body as string);
+      expect(body.conditions).toEqual({
+        match: 'any',
+        rules: [
+          { field: 'ast_risk', operator: 'gt', value: 70 },
+          { field: 'title', operator: 'regex_match', value: '^hotfix:' },
+          { field: 'base.ref', operator: 'in_list', value: ['main', 'release'] },
+          { field: 'is_safe', operator: 'is_false' },
+        ],
+      });
+    });
+  });
+
+  it('rejects invalid regex patterns client-side in advanced mode', async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => [] });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(<RulesPage />);
+    await screen.findByLabelText(/Rule Name/i);
+
+    await user.type(screen.getByLabelText(/Rule Name/i), 'Bad Regex Rule');
+    await user.click(screen.getByLabelText(/Use Advanced Conditions/i));
+    await user.selectOptions(screen.getByLabelText(/Condition 1 field/i), 'title');
+    await user.selectOptions(screen.getByLabelText(/Condition 1 operator/i), 'regex_match');
+    const val1 = screen.getByLabelText(/Condition 1 value/i);
+    await user.clear(val1);
+    await user.type(val1, '[[unclosed');
+    await user.click(screen.getByLabelText(/Run Python AST Security Scan/i));
+
+    await user.click(screen.getByRole('button', { name: /Save Rule/i }));
+
+    expect(
+      await screen.findByText(/invalid regular expression syntax/i)
+    ).toBeInTheDocument();
+
+    const postCalls = fetchMock.mock.calls.filter(([, opts]) => opts?.method === 'POST');
+    expect(postCalls).toHaveLength(0);
+  });
+
+  it('loads an existing compound rule into edit mode and submits PUT on update', async () => {
     const user = userEvent.setup();
     const existingRule = {
       id: 'rule-existing-1',
-      name: 'Existing AST Rule',
+      name: 'Existing Compound Rule',
       event_type: 'pull_request',
-      conditions: {},
+      conditions: {
+        match: 'all',
+        rules: [
+          { field: 'ast_risk', operator: 'gte', value: 30 },
+          { field: 'user.login', operator: 'in_list', value: ['alice', 'bob'] },
+        ],
+      },
       actions: [{ type: 'ast_security_scan', value: '' }],
       is_active: true,
     };
@@ -139,11 +249,14 @@ describe('RulesPage', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     render(<RulesPage />);
-    await screen.findByText('Existing AST Rule');
+    await screen.findByText('Existing Compound Rule');
 
-    await user.click(screen.getByRole('button', { name: /Edit rule "Existing AST Rule"/i }));
+    await user.click(screen.getByRole('button', { name: /Edit rule "Existing Compound Rule"/i }));
 
-    expect(screen.getByDisplayValue('Existing AST Rule')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('Existing Compound Rule')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('30')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('alice, bob')).toBeInTheDocument();
+
     await user.click(screen.getByLabelText(/Run AI Pull Request Review/i));
     await user.click(screen.getByRole('button', { name: /Update Rule/i }));
 
@@ -153,6 +266,7 @@ describe('RulesPage', () => {
       );
       expect(putCall).toBeDefined();
       const body = JSON.parse(putCall![1].body as string);
+      expect(body.conditions).toEqual(existingRule.conditions);
       expect(body.actions).toEqual([
         { type: 'ast_security_scan', value: '' },
         { type: 'ai_pr_review', value: '' },

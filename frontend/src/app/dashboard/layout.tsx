@@ -3,9 +3,10 @@
 import { useEffect, useState } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
 import Link from 'next/link';
-import { Flame, LayoutDashboard, GitFork, LogOut, User } from 'lucide-react';
+import { Flame, LayoutDashboard, GitFork, LogOut } from 'lucide-react';
 import styles from '../../styles/dashboard.module.css';
 import { apiFetch } from '../../lib/api';
+import { clearDemoMode, DEMO_USER, isDemoMode } from '../../lib/demo';
 
 interface UserProfile {
   github_username: string;
@@ -22,8 +23,16 @@ export default function DashboardLayout({
   const pathname = usePathname();
   const [user, setUser] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
+  const [demoActive, setDemoActive] = useState(false);
 
   useEffect(() => {
+    if (isDemoMode()) {
+      setDemoActive(true);
+      setUser(DEMO_USER);
+      setLoading(false);
+      return;
+    }
+
     // Instant render from session cache if available
     try {
       const cached = sessionStorage.getItem('darkrai_user');
@@ -58,6 +67,12 @@ export default function DashboardLayout({
   }, [router]);
 
   const handleLogout = async () => {
+    if (demoActive) {
+      clearDemoMode();
+      setDemoActive(false);
+      router.replace('/');
+      return;
+    }
     try {
       try { sessionStorage.removeItem('darkrai_user'); } catch {}
       const res = await apiFetch('/api/v1/auth/logout', { method: 'POST' });
@@ -76,7 +91,6 @@ export default function DashboardLayout({
     );
   }
 
-  // Breadcrumb label logic
   const getBreadcrumb = () => {
     if (pathname === '/dashboard') return 'Overview';
     if (pathname.includes('/rules')) return 'Automation Rules';
@@ -93,7 +107,6 @@ export default function DashboardLayout({
     <div className={styles.shell}>
       {/* ── Sidebar ──────────────────────────────── */}
       <aside className={styles.sidebar} aria-label="Sidebar navigation">
-        {/* Brand */}
         <div className={styles.sidebarBrand}>
           <div className={styles.sidebarLogo} aria-hidden="true">
             <Flame size={20} />
@@ -103,7 +116,6 @@ export default function DashboardLayout({
 
         <div className={styles.sidebarDivider} aria-hidden="true" />
 
-        {/* Nav links */}
         <nav className={styles.sidebarNav} aria-label="Primary navigation">
           <Link
             href="/dashboard"
@@ -128,7 +140,6 @@ export default function DashboardLayout({
           </Link>
         </nav>
 
-        {/* Footer: user + logout */}
         <div className={styles.sidebarFooter}>
           <div className={styles.sidebarDivider} style={{ marginBottom: '8px' }} aria-hidden="true" />
 
@@ -149,27 +160,26 @@ export default function DashboardLayout({
             )}
             <div className={styles.userInfo}>
               <span className={styles.userName}>{user?.github_username}</span>
-              <span className={styles.userHandle}>GitHub</span>
+              <span className={styles.userHandle}>{demoActive ? 'Demo' : 'GitHub'}</span>
             </div>
           </div>
 
           <button
             className={styles.logoutBtn}
             onClick={handleLogout}
-            aria-label="Sign out"
-            title="Sign out"
+            aria-label={demoActive ? 'Exit demo mode' : 'Sign out'}
+            title={demoActive ? 'Exit demo mode' : 'Sign out'}
           >
             <span className={styles.navIcon} aria-hidden="true">
               <LogOut size={16} />
             </span>
-            <span className={styles.logoutLabel}>Sign out</span>
+            <span className={styles.logoutLabel}>{demoActive ? 'Exit demo' : 'Sign out'}</span>
           </button>
         </div>
       </aside>
 
       {/* ── Main Area ─────────────────────────────── */}
       <div className={styles.mainArea}>
-        {/* Topbar */}
         <header className={styles.topbar} role="banner">
           <div className={styles.breadcrumb} aria-label="Breadcrumb">
             <span className={styles.breadcrumbItem}>Darkrai</span>
@@ -180,14 +190,24 @@ export default function DashboardLayout({
           </div>
 
           <div className={styles.topbarRight}>
-            <div className={styles.statusBadge} aria-label="System status: online">
-              <span className={styles.statusDot} aria-hidden="true" />
-              Online
-            </div>
+            {demoActive ? (
+              <div
+                className={styles.statusBadge}
+                role="status"
+                aria-label="Read-only demo mode"
+                style={{ borderColor: 'rgba(245, 158, 11, 0.45)', color: '#fbbf24' }}
+              >
+                Read-Only Demo Mode
+              </div>
+            ) : (
+              <div className={styles.statusBadge} aria-label="System status: online">
+                <span className={styles.statusDot} aria-hidden="true" />
+                Online
+              </div>
+            )}
           </div>
         </header>
 
-        {/* Page content */}
         <main className={styles.pageContent} id="main-content">
           {children}
         </main>

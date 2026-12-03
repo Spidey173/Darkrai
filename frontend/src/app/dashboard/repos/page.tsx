@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useCallback } from 'react';
 import Link from 'next/link';
 import {
   GitBranch,
@@ -10,10 +10,12 @@ import {
   Link2,
   Trash2,
   RefreshCw,
-  X,
 } from 'lucide-react';
 import styles from '../../../styles/dashboard.module.css';
 import { apiFetch, readApiError } from '../../../lib/api';
+import { DEMO_REPOS, isDemoMode } from '../../../lib/demo';
+import { validateSlackWebhookUrlInput } from '../../../lib/validation';
+import SlackConfigModal from '../../../components/SlackConfigModal';
 
 interface ConnectedRepo {
   id: string;
@@ -36,53 +38,11 @@ interface GitHubRepoOption {
   private: boolean;
 }
 
-const SLACK_PATH_RE = /^\/services\/T[A-Za-z0-9]+\/B[A-Za-z0-9]+\/[A-Za-z0-9_-]{8,}$/;
-
-function validateSlackWebhookUrlInput(rawUrl: string): string | null {
-  const cleaned = rawUrl.trim();
-  if (!cleaned) {
-    return 'Please enter a Slack incoming webhook URL.';
-  }
-  if (cleaned.length > 512) {
-    return 'Slack webhook URL exceeds the maximum length of 512 characters.';
-  }
-  if (/\s/.test(cleaned)) {
-    return 'Slack webhook URL must not contain whitespace.';
-  }
-
-  let parsed: URL;
-  try {
-    parsed = new URL(cleaned);
-  } catch {
-    return 'Enter a valid URL starting with https://hooks.slack.com/services/...';
-  }
-
-  if (parsed.protocol !== 'https:') {
-    return 'Slack webhook URL must use HTTPS.';
-  }
-  if (parsed.username || parsed.password) {
-    return 'Slack webhook URL must not contain embedded credentials.';
-  }
-  if (parsed.hostname.toLowerCase() !== 'hooks.slack.com') {
-    return 'Slack webhook URL must target https://hooks.slack.com/services/...';
-  }
-  if (parsed.port && parsed.port !== '443') {
-    return 'Slack webhook URL must use the standard HTTPS port (443).';
-  }
-  if (!SLACK_PATH_RE.test(parsed.pathname)) {
-    return 'Slack webhook URL path must match /services/T.../B.../<token>.';
-  }
-  if (parsed.search || parsed.hash) {
-    return 'Slack webhook URL must not contain query parameters or fragments.';
-  }
-
-  return null;
-}
-
 export default function ReposPage() {
   const [connectedRepos, setConnectedRepos] = useState<ConnectedRepo[]>([]);
   const [availableRepos, setAvailableRepos] = useState<GitHubRepoOption[]>([]);
   const [activeTab, setActiveTab] = useState<'connected' | 'add'>('connected');
+  const [demoActive, setDemoActive] = useState(false);
 
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
@@ -102,7 +62,12 @@ export default function ReposPage() {
   const [slackModalError, setSlackModalError] = useState('');
   const [slackSubmitting, setSlackSubmitting] = useState(false);
 
-  const fetchRepos = async () => {
+  const fetchRepos = useCallback(async () => {
+    if (isDemoMode()) {
+      setDemoActive(true);
+      setConnectedRepos(DEMO_REPOS);
+      return;
+    }
     try {
       const res = await apiFetch('/api/v1/repos');
       if (res.ok) {
@@ -112,9 +77,10 @@ export default function ReposPage() {
     } catch (e) {
       console.error('Failed to load connected repositories:', e);
     }
-  };
+  }, []);
 
   const fetchAvailableGitHubRepos = async () => {
+    if (demoActive) return;
     try {
       const res = await apiFetch('/api/v1/repos/github');
       if (res.ok) {
@@ -133,23 +99,12 @@ export default function ReposPage() {
       setLoading(false);
     };
     init();
-  }, []);
-
-  useEffect(() => {
-    if (!slackModalRepo) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !slackSubmitting) {
-        setSlackModalRepo(null);
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [slackModalRepo, slackSubmitting]);
+  }, [fetchRepos]);
 
   const handleTabChange = async (tab: 'connected' | 'add') => {
     setActiveTab(tab);
     setStatusNotice(null);
-    if (tab === 'add' && availableRepos.length === 0) {
+    if (tab === 'add' && availableRepos.length === 0 && !demoActive) {
       setSyncing(true);
       await fetchAvailableGitHubRepos();
       setSyncing(false);
@@ -158,7 +113,7 @@ export default function ReposPage() {
 
   const handleConnectRepo = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (submitting) return;
+    if (submitting || demoActive) return;
     if (selectedRepoIndex < 0) {
       setErrorMsg('Please select a repository.');
       return;
@@ -210,9 +165,9 @@ export default function ReposPage() {
   };
 
   const handleToggleWebhook = async (id: string, currentlyActive: boolean) => {
+    if (demoActive) return;
     const endpoint = `/api/v1/repos/${id}/${currentlyActive ? 'disable' : 'enable'}`;
     setStatusNotice(null);
-    // Optimistic update
     setConnectedRepos((prev) =>
       prev.map((r) => (r.id === id ? { ...r, is_active: !currentlyActive } : r))
     );
@@ -241,6 +196,7 @@ export default function ReposPage() {
   };
 
   const handleDisconnectRepo = async (id: string) => {
+    if (demoActive) return;
     if (!confirm('Disconnect this repository? All webhook automations will stop.')) return;
     setStatusNotice(null);
     try {
@@ -262,21 +218,22 @@ export default function ReposPage() {
   };
 
   const openSlackModal = (repo: ConnectedRepo) => {
+    if (demoActive) return;
     setSlackModalRepo(repo);
     setSlackInputUrl('');
     setSlackModalError('');
     setStatusNotice(null);
   };
 
-  const closeSlackModal = () => {
+  const closeSlackModal = useCallback(() => {
     if (slackSubmitting) return;
     setSlackModalRepo(null);
     setSlackInputUrl('');
     setSlackModalError('');
-  };
+  }, [slackSubmitting]);
 
   const submitSlackWebhookUpdate = async (newUrl: string | null) => {
-    if (!slackModalRepo || slackSubmitting) return;
+    if (!slackModalRepo || slackSubmitting || demoActive) return;
 
     if (newUrl !== null) {
       const validationErr = validateSlackWebhookUrlInput(newUrl);
@@ -339,8 +296,8 @@ export default function ReposPage() {
       <div role="status" aria-label="Loading repositories">
         <div className={styles.pageHeader}>
           <div className={styles.pageHeaderLeft}>
-            <div className={`${styles.skeletonLine}`} style={{ height: '28px', width: '160px', marginBottom: '8px' }} />
-            <div className={`${styles.skeletonLine}`} style={{ height: '16px', width: '240px' }} />
+            <div className={styles.skeletonLine} style={{ height: '28px', width: '160px', marginBottom: '8px' }} />
+            <div className={styles.skeletonLine} style={{ height: '16px', width: '240px' }} />
           </div>
         </div>
         <div className={styles.repoGrid} style={{ padding: '0' }}>
@@ -354,7 +311,6 @@ export default function ReposPage() {
 
   return (
     <div>
-      {/* ── Page header ──────────────────────────── */}
       <div className={styles.pageHeader}>
         <div className={styles.pageHeaderLeft}>
           <h1 className={styles.pageTitle}>Repositories</h1>
@@ -365,6 +321,8 @@ export default function ReposPage() {
         <button
           className={`${styles.btn} ${styles.btnGhost}`}
           onClick={() => handleTabChange('add')}
+          disabled={demoActive}
+          title={demoActive ? 'Disabled in read-only demo mode' : 'Add repository'}
           aria-label="Add repository"
         >
           <Plus size={15} aria-hidden="true" />
@@ -375,15 +333,12 @@ export default function ReposPage() {
       {statusNotice && (
         <div
           role={statusNotice.type === 'error' ? 'alert' : 'status'}
-          className={
-            statusNotice.type === 'error' ? styles.alertError : styles.alertSuccess
-          }
+          className={statusNotice.type === 'error' ? styles.alertError : styles.alertSuccess}
         >
           {statusNotice.message}
         </div>
       )}
 
-      {/* ── Tabs ─────────────────────────────────── */}
       <div className={styles.tabs} role="tablist" aria-label="Repository sections">
         <button
           className={`${styles.tab} ${activeTab === 'connected' ? styles.tabActive : ''}`}
@@ -398,6 +353,7 @@ export default function ReposPage() {
         <button
           className={`${styles.tab} ${activeTab === 'add' ? styles.tabActive : ''}`}
           onClick={() => handleTabChange('add')}
+          disabled={demoActive}
           role="tab"
           aria-selected={activeTab === 'add'}
           aria-controls="add-panel"
@@ -407,7 +363,6 @@ export default function ReposPage() {
         </button>
       </div>
 
-      {/* ── Connected tab ────────────────────────── */}
       <div
         id="connected-panel"
         role="tabpanel"
@@ -428,6 +383,7 @@ export default function ReposPage() {
               <button
                 className={`${styles.btn} ${styles.btnPrimary}`}
                 onClick={() => handleTabChange('add')}
+                disabled={demoActive}
               >
                 <Plus size={15} aria-hidden="true" />
                 Connect Repository
@@ -461,24 +417,31 @@ export default function ReposPage() {
 
                   <div className={styles.repoCardDivider} aria-hidden="true" />
 
-                  {/* Status toggle */}
                   <div className={styles.repoStatus}>
                     <div className={styles.repoStatusLabel}>
                       <span
                         className={`${styles.repoStatusText} ${
-                          repo.is_active
-                            ? styles.repoStatusTextActive
-                            : styles.repoStatusTextInactive
+                          repo.is_active ? styles.repoStatusTextActive : styles.repoStatusTextInactive
                         }`}
                       >
                         {repo.is_active ? 'Monitoring Active' : 'Inactive'}
                       </span>
                       <span className={styles.repoStatusSub}>Webhook status</span>
                     </div>
-                    <label className={styles.toggle} title={repo.is_active ? 'Disable webhook' : 'Enable webhook'}>
+                    <label
+                      className={styles.toggle}
+                      title={
+                        demoActive
+                          ? 'Disabled in read-only demo mode'
+                          : repo.is_active
+                          ? 'Disable webhook'
+                          : 'Enable webhook'
+                      }
+                    >
                       <input
                         type="checkbox"
                         checked={repo.is_active}
+                        disabled={demoActive}
                         onChange={() => handleToggleWebhook(repo.id, repo.is_active)}
                         aria-label={`Toggle webhook for ${repo.name}`}
                       />
@@ -486,7 +449,6 @@ export default function ReposPage() {
                     </label>
                   </div>
 
-                  {/* Action buttons */}
                   <div className={styles.repoActions}>
                     <Link
                       href={`/dashboard/repos/${repo.id}/rules`}
@@ -501,6 +463,7 @@ export default function ReposPage() {
                       type="button"
                       className={`${styles.btn} ${styles.btnGhost}`}
                       onClick={() => openSlackModal(repo)}
+                      disabled={demoActive}
                       aria-label={`Configure Slack for ${repo.name}`}
                     >
                       <Link2 size={14} aria-hidden="true" />
@@ -510,6 +473,7 @@ export default function ReposPage() {
                       type="button"
                       className={`${styles.btn} ${styles.btnDanger} ${styles.btnIconOnly}`}
                       onClick={() => handleDisconnectRepo(repo.id)}
+                      disabled={demoActive}
                       aria-label={`Disconnect ${repo.name}`}
                       title="Disconnect repository"
                     >
@@ -523,7 +487,6 @@ export default function ReposPage() {
         )}
       </div>
 
-      {/* ── Add Repository tab ───────────────────── */}
       <div
         id="add-panel"
         role="tabpanel"
@@ -555,6 +518,7 @@ export default function ReposPage() {
                   value={selectedRepoIndex}
                   onChange={(e) => setSelectedRepoIndex(Number(e.target.value))}
                   aria-required="true"
+                  disabled={demoActive}
                 >
                   <option value={-1} disabled>Select a repository…</option>
                   {availableRepos.map((repo, idx) => (
@@ -564,7 +528,7 @@ export default function ReposPage() {
                   ))}
                 </select>
               )}
-              {!syncing && availableRepos.length === 0 && (
+              {!syncing && availableRepos.length === 0 && !demoActive && (
                 <button
                   type="button"
                   className={`${styles.btn} ${styles.btnGhost}`}
@@ -597,6 +561,7 @@ export default function ReposPage() {
                 onChange={(e) => setSlackWebhookUrl(e.target.value)}
                 autoComplete="off"
                 aria-describedby="slack-url-hint"
+                disabled={demoActive}
               />
               <span id="slack-url-hint" className={styles.formHint}>
                 Provide a Slack incoming webhook to enable Slack alert actions.
@@ -606,7 +571,7 @@ export default function ReposPage() {
             <button
               type="submit"
               className={`${styles.btn} ${styles.btnPrimary} ${styles.btnFull} ${styles.btnLg}`}
-              disabled={submitting}
+              disabled={submitting || demoActive}
               aria-busy={submitting}
             >
               {submitting ? (
@@ -625,116 +590,17 @@ export default function ReposPage() {
         </div>
       </div>
 
-      {/* ── Configure Slack Modal ────────────────── */}
       {slackModalRepo && (
-        <div
-          className={styles.modalOverlay}
-          onClick={closeSlackModal}
-          role="presentation"
-        >
-          <div
-            className={styles.modalDialog}
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="slack-modal-title"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className={styles.modalHeader}>
-              <div>
-                <h2 id="slack-modal-title" className={styles.modalTitle}>
-                  Configure Slack Webhook
-                </h2>
-                <p className={styles.modalSubtitle}>
-                  {slackModalRepo.full_name} ·{' '}
-                  {slackModalRepo.has_slack_webhook
-                    ? 'Webhook currently configured (stored encrypted)'
-                    : 'No webhook configured'}
-                </p>
-              </div>
-              <button
-                type="button"
-                className={`${styles.btn} ${styles.btnGhost} ${styles.btnIconOnly}`}
-                onClick={closeSlackModal}
-                disabled={slackSubmitting}
-                aria-label="Close Slack configuration modal"
-              >
-                <X size={14} aria-hidden="true" />
-              </button>
-            </div>
-
-            {slackModalError && (
-              <div className={styles.alertError} role="alert">
-                {slackModalError}
-              </div>
-            )}
-
-            <form onSubmit={handleSaveSlackWebhook} noValidate>
-              <div className={styles.formGroup}>
-                <label htmlFor="modal-slack-url" className={styles.formLabel}>
-                  {slackModalRepo.has_slack_webhook
-                    ? 'New Slack Incoming Webhook URL'
-                    : 'Slack Incoming Webhook URL'}
-                </label>
-                <input
-                  id="modal-slack-url"
-                  type="url"
-                  className={styles.input}
-                  placeholder="https://hooks.slack.com/services/T.../B.../..."
-                  value={slackInputUrl}
-                  onChange={(e) => setSlackInputUrl(e.target.value)}
-                  disabled={slackSubmitting}
-                  autoComplete="off"
-                  aria-describedby="modal-slack-hint"
-                />
-                <span id="modal-slack-hint" className={styles.formHint}>
-                  {slackModalRepo.has_slack_webhook
-                    ? 'Existing webhook URLs are encrypted and never displayed. Enter a new URL to rotate it, or remove the integration below.'
-                    : 'Must be an HTTPS hooks.slack.com incoming webhook URL.'}
-                </span>
-              </div>
-
-              <div className={styles.modalFooter}>
-                {(slackModalRepo.has_slack_webhook || slackModalRepo.slack_webhook_url) && (
-                  <button
-                    type="button"
-                    className={`${styles.btn} ${styles.btnDanger}`}
-                    onClick={handleRemoveSlackWebhook}
-                    disabled={slackSubmitting}
-                    aria-busy={slackSubmitting}
-                    style={{ marginRight: 'auto' }}
-                  >
-                    {slackSubmitting ? 'Working…' : 'Remove Webhook'}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className={`${styles.btn} ${styles.btnGhost}`}
-                  onClick={closeSlackModal}
-                  disabled={slackSubmitting}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className={`${styles.btn} ${styles.btnPrimary}`}
-                  disabled={slackSubmitting}
-                  aria-busy={slackSubmitting}
-                >
-                  {slackSubmitting ? (
-                    <>
-                      <Loader2 size={14} style={{ animation: 'spin 0.8s linear infinite' }} aria-hidden="true" />
-                      Saving…
-                    </>
-                  ) : slackModalRepo.has_slack_webhook ? (
-                    'Update Webhook'
-                  ) : (
-                    'Save Webhook'
-                  )}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+        <SlackConfigModal
+          repo={slackModalRepo}
+          slackInputUrl={slackInputUrl}
+          error={slackModalError}
+          submitting={slackSubmitting}
+          onInputChange={setSlackInputUrl}
+          onSave={handleSaveSlackWebhook}
+          onRemove={handleRemoveSlackWebhook}
+          onClose={closeSlackModal}
+        />
       )}
     </div>
   );
