@@ -5,9 +5,21 @@ __pycache__/
 venv/
 .venv/
 env/
+
+# Local Environment & Secrets (never commit real secrets; preserve .env.example templates)
 .env
 .env.*
+backend/.env
+backend/.env.*
+frontend/.env
+frontend/.env.*
 !.env.example
+!backend/.env.example
+!frontend/.env.example
+
+# Deployment metadata
+.vercel/
+.vercel
 
 # Node / Next.js
 node_modules/
@@ -32,9 +44,12 @@ Thumbs.db
 *.swp
 *.swo
 
-# Local database / test artifacts
+# Local database / test & coverage artifacts
 *.db
 *.sqlite
+*.sqlite3
 .pytest_cache/
 .coverage
+coverage.xml
 htmlcov/
+frontend/coverage/
