@@ -45,7 +45,7 @@ services:
         condition: service_healthy
     environment:
       APP_ENV: ${APP_ENV:-production}
-      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://darkrai:darkrai_dev_password@postgres:5432/darkrai}
+      DATABASE_URL: ${DOCKER_DATABASE_URL:-postgresql+asyncpg://${POSTGRES_USER:-darkrai}:${POSTGRES_PASSWORD:-darkrai_dev_password}@postgres:5432/${POSTGRES_DB:-darkrai}}
       SECRET_KEY: ${SECRET_KEY:?SECRET_KEY must be set in environment or .env}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:?ENCRYPTION_KEY must be set in environment or .env}
       GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:?GITHUB_WEBHOOK_SECRET must be set in environment or .env}
@@ -69,8 +69,8 @@ services:
         condition: service_completed_successfully
     environment:
       APP_ENV: ${APP_ENV:-production}
-      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://darkrai:darkrai_dev_password@postgres:5432/darkrai}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      DATABASE_URL: ${DOCKER_DATABASE_URL:-postgresql+asyncpg://${POSTGRES_USER:-darkrai}:${POSTGRES_PASSWORD:-darkrai_dev_password}@postgres:5432/${POSTGRES_DB:-darkrai}}
+      REDIS_URL: ${DOCKER_REDIS_URL:-redis://redis:6379/0}
       USE_REDIS_QUEUE: "true"
       EXECUTE_INLINE: "false"
       RUN_EMBEDDED_WORKER: "false"
@@ -105,8 +105,8 @@ services:
         condition: service_completed_successfully
     environment:
       APP_ENV: ${APP_ENV:-production}
-      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://darkrai:darkrai_dev_password@postgres:5432/darkrai}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      DATABASE_URL: ${DOCKER_DATABASE_URL:-postgresql+asyncpg://${POSTGRES_USER:-darkrai}:${POSTGRES_PASSWORD:-darkrai_dev_password}@postgres:5432/${POSTGRES_DB:-darkrai}}
+      REDIS_URL: ${DOCKER_REDIS_URL:-redis://redis:6379/0}
       USE_REDIS_QUEUE: "true"
       EXECUTE_INLINE: "false"
       RUN_EMBEDDED_WORKER: "false"
